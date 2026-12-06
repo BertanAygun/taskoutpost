@@ -1,0 +1,188 @@
+package org.taskoutpost.app
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+interface CredentialStore {
+    fun read(server: String): String?
+
+    fun write(server: String, token: String)
+
+    fun clear(server: String)
+
+    fun saveServer(server: String)
+}
+
+enum class Tab {
+    TASKS,
+    PROFILE,
+    USERS,
+}
+
+data class ScreenState(
+    val server: String = "",
+    val user: User? = null,
+    val tasks: List<TaskItem> = emptyList(),
+    val users: List<User> = emptyList(),
+    val tab: Tab = Tab.TASKS,
+    val busy: Boolean = false,
+    val verificationCode: String? = null,
+    val error: String? = null,
+    val notice: String? = null,
+)
+
+class AppController(
+    private val scope: CoroutineScope,
+    private val credentials: CredentialStore,
+    private val allowLoopback: Boolean,
+    initialServer: String = "",
+    private val apiFactory: (String) -> OutpostApi = ::HttpOutpostApi,
+) {
+    private val mutable = MutableStateFlow(ScreenState(server = initialServer))
+    val state = mutable.asStateFlow()
+    private var api: OutpostApi? = null
+    private var signIn: Job? = null
+    private var operationId = 0
+
+    fun server(value: String) {
+        mutable.value = state.value.copy(server = value)
+    }
+
+    fun tab(value: Tab) {
+        mutable.value = state.value.copy(tab = value, notice = null)
+    }
+
+    private fun operation(block: suspend () -> Unit): Job {
+        val id = ++operationId
+        return scope.launch {
+            if (id != operationId) return@launch
+            mutable.value = state.value.copy(busy = true, error = null, notice = null)
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (id != operationId) return@launch
+                if (error is ApiException && error.status == 401) {
+                    credentials.clear(state.value.server)
+                    api?.token = null
+                    mutable.value = ScreenState(server = state.value.server, busy = true)
+                }
+                mutable.value =
+                    state.value.copy(error = error.message ?: "Connection failed. Please retry.")
+            } finally {
+                if (id == operationId) {
+                    mutable.value = state.value.copy(busy = false, verificationCode = null)
+                }
+            }
+        }
+    }
+
+    private suspend fun awaitCredential(
+        client: OutpostApi,
+        flow: NativeStart,
+        verifier: String,
+    ): Credential {
+        while (true) {
+            delay(flow.interval * 1000L)
+            client.redeem(flow.requestId, verifier)?.let {
+                return it
+            }
+        }
+    }
+
+    private suspend fun load() {
+        val client = checkNotNull(api)
+        val user = client.me()
+        val tasks = client.tasks()
+        val users = if (user.role == Role.ADMIN) client.users() else emptyList()
+        mutable.value = state.value.copy(user = user, tasks = tasks, users = users)
+    }
+
+    fun restore(): Job = operation {
+        if (state.value.server.isNotBlank()) {
+            val server = ServerAddress.parse(state.value.server, allowLoopback)
+            mutable.value = state.value.copy(server = server)
+            val token = credentials.read(server)
+            if (token != null) {
+                api = apiFactory(server).also { it.token = token }
+                load()
+            }
+        }
+    }
+
+    fun connect(openBrowser: (String) -> Unit): Job {
+        signIn?.cancel()
+        val job = operation {
+            val server = ServerAddress.parse(state.value.server, allowLoopback)
+            mutable.value = state.value.copy(server = server)
+            credentials.saveServer(server)
+            val client = apiFactory(server)
+            api = client
+            val saved = credentials.read(server)
+            if (saved != null) {
+                client.token = saved
+                load()
+            } else {
+                val verifier = Pkce.verifier()
+                val flow = client.start(Pkce.challenge(verifier))
+                require(flow.expiresIn in 1..600 && flow.interval in 2..30) {
+                    "Invalid sign-in expiry."
+                }
+                mutable.value = state.value.copy(verificationCode = flow.verificationCode)
+                openBrowser(ServerAddress.verifyBrowserUrl(server, flow.verificationUri))
+                val credential =
+                    withTimeoutOrNull(flow.expiresIn * 1000L) {
+                        awaitCredential(client, flow, verifier)
+                    } ?: error("Sign-in expired. Please start again.")
+                credentials.write(server, credential.token)
+                client.token = credential.token
+                load()
+            }
+        }
+        signIn = job
+        return job
+    }
+
+    fun cancelSignIn() {
+        operationId++
+        signIn?.cancel()
+        mutable.value = state.value.copy(busy = false, verificationCode = null, error = null)
+    }
+
+    fun refresh(): Job = operation { load() }
+
+    fun add(title: String): Job = operation {
+        checkNotNull(api).add(title.trim())
+        load()
+    }
+
+    fun complete(id: String): Job = operation {
+        checkNotNull(api).complete(id)
+        load()
+    }
+
+    fun profile(name: String): Job = operation {
+        checkNotNull(api).profile(name.trim())
+        load()
+        mutable.value = state.value.copy(notice = "Profile saved.")
+    }
+
+    fun updateUser(id: String, role: Role, status: AccountStatus): Job = operation {
+        checkNotNull(api).updateUser(id, role, status)
+        load()
+    }
+
+    fun logout(): Job = operation {
+        checkNotNull(api).logout()
+        credentials.clear(state.value.server)
+        api = null
+        mutable.value = ScreenState(server = state.value.server, busy = true)
+    }
+}

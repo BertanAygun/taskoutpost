@@ -1,0 +1,17 @@
+node_modules
+server/target
+web/dist
+web/src/api-schema.d.ts
+package-lock.json
+playwright-report
+test-results
+artifacts
+.vscode
+*.md
+android/.gradle
+android/.kotlin
+android/**/build
+windows/**/bin
+windows/**/obj
+windows/**/TestResults
+windows/**/packages.lock.json

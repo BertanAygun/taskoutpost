@@ -1,0 +1,170 @@
+# Running Task Outpost v0.1
+
+The deployment is a Rust web server with a bundled React UI and SQLite storage.
+Separate Android and WinUI apps connect to it; see [native app setup](native-apps.md).
+Linux/Windows server executable archives differ from the WinUI app ZIP.
+
+## Pocket ID setup
+
+1. In Pocket ID, create an OIDC client for Task Outpost as a **confidential**
+   client. Keep its client ID and client secret.
+2. Register exactly `https://tasks.example.com/auth/callback`, replacing the
+   origin with your app's public URL. For Vite development, register
+   `http://127.0.0.1:5173/auth/callback`; for a local standalone executable,
+   register `http://127.0.0.1:3000/auth/callback`.
+3. Allow the appropriate users/groups on the client's Access tab. Pocket ID's
+   access restriction and Task Outpost's account approval are separate controls.
+4. Put the issuer origin, client ID, and client secret in the JSON configuration.
+   The issuer is normally `https://id.example.com`, **not** the full
+   `.well-known/openid-configuration` URL.
+
+The issuer must match Pocket ID's discovery document exactly, including whether
+it has a trailing slash. The app preserves the configured issuer string rather
+than normalizing it.
+
+The app discovers provider endpoints and requests `openid profile email`.
+It refreshes metadata and signing keys during sign-in to handle key rotation.
+Pocket ID must return an email claim in the ID token. Name falls back from `name`
+to `preferred_username` to email. Identity is issuer plus subject, never email.
+The issuer must be reachable from both your browser and the server/container.
+Use valid TLS certificates; certificate validation is not disabled.
+
+Sign-in uses PKCE, state, nonce, and signed token validation. The app does not
+keep provider access/refresh tokens. Signing out ends the Task Outpost session,
+not the Pocket ID session. Provider changes or revoked Pocket ID access do not
+automatically revoke existing Task Outpost sessions: disable the local account
+or wait for session expiry (seven days by default).
+
+## Docker
+
+From the source repository, copy `config\config.example.json` to
+`config\config.json` and edit it. Replace both OIDC values and the bootstrap
+secret, set your HTTPS public URL, and retain `/data` as the database directory.
+For example, generate a random bootstrap secret in PowerShell:
+
+```powershell
+[Convert]::ToHexString([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+```
+
+Keep the real config out of Git and restrict its host permissions. The app
+process (UID/GID `10001:10001`) needs read access to it. Do not mount real
+configuration into CI or a public test environment.
+
+```powershell
+docker compose up --build -d
+```
+
+The Compose service has exactly two persistent mount points:
+
+| Container path | Mapping | Purpose |
+| --- | --- | --- |
+| `/config` | `.\config`, read-only | Contains `config.json`, including OIDC secrets. |
+| `/data` | `taskoutpost-data` named volume | SQLite database, migrations, session records, and WAL files. |
+
+Compose exposes the service on `127.0.0.1:8080`. Put an HTTPS reverse proxy in
+front and route the entire origin, including `/auth` and `/api`, to this port.
+The configured `public_url` is the external HTTPS origin. Forwarded headers do
+not override it. The app supports one origin and no URL subpath.
+
+The runtime is non-root and contains no Node.js runtime or database service.
+The bundled health check probes port 3000; if you change the container bind
+port, override the health check and port mapping too. A named data volume
+inherits the image's writable ownership. If replacing it with a host bind mount,
+grant UID/GID 10001 access to the data directory.
+
+CI publishes images to `ghcr.io/bertanaygun/taskoutpost` on main pushes and version
+tags, after checks pass. Use the `main` tag for development or a version tag for a
+release. To use a published image instead of a source build, set the Compose
+`image` accordingly and run `docker compose up -d --no-build`.
+
+## Standalone executable
+
+Extract the matching CI/release archive. Copy `config.local.example.json` to
+`config.json`, change `public_url` to `http://127.0.0.1:3000`, set your real OIDC
+values and bootstrap secret, and keep a writable local database directory.
+Register the matching callback in Pocket ID.
+
+```powershell
+.\taskoutpost.exe --config .\config.json
+```
+
+On Linux, use the `taskoutpost` executable with the same `--config` option.
+Linux executable archives are built on the CI runner and require a compatible
+glibc; use the Debian-based Docker image for a predictable Linux runtime.
+Windows may require the Microsoft Visual C++ x64 runtime.
+
+The default config path is `/config/config.json`, overridable with
+`TASKOUTPOST_CONFIG` or `--config`. Relative database directories resolve against
+the process's working directory. Configuration is read at startup; restart after
+editing it. The app fails startup on invalid settings, unavailable OIDC discovery,
+or migration/storage errors.
+
+## Configuration fields
+
+| Field | Meaning |
+| --- | --- |
+| `bind` | IP address and port for the HTTP listener. |
+| `public_url` | External origin with no path, query, credentials, or fragment. |
+| `database_directory` | Writable directory containing `taskoutpost.db` and its sidecar files. |
+| `bootstrap_secret` | At least 32 bytes; generate a random value before first startup. Keep the field after bootstrap. |
+| `session_hours` | Optional lifetime, 1-720 hours; defaults to 168. |
+| `allow_insecure_loopback` | Defaults to false. Permits HTTP URLs only on loopback for local development/tests. |
+| `oidc.issuer` | Trusted issuer origin, or issuer URL with a path when required by the provider. |
+| `oidc.client_id` | Confidential client ID. |
+| `oidc.client_secret` | Confidential client secret; only used server-side. |
+| `oidc.display_name` | Sign-in button label; defaults to `OpenID Connect`. |
+
+Unknown fields are rejected, including misspellings. Do not use loopback HTTP
+development mode for an internet-facing deployment. Production uses HTTPS and
+Secure, HttpOnly, SameSite=Lax session cookies.
+
+## First admin and user management
+
+On a new installation, enter the bootstrap secret in the sign-in form before
+signing in with Pocket ID. The first completed, validated enrollment becomes the
+admin, atomically; simultaneous attempts cannot create multiple first admins.
+Bootstrap state persists in the database and is not reset when a user is disabled.
+
+Later users sign in once and receive an awaiting-approval message, without a
+session. The admin opens **Users** to approve them. Users must then sign in again.
+Admins can enable/disable users and change roles; the last active admin cannot be
+disabled or demoted. Disabling an account revokes its sessions.
+
+**Profile** allows display-name edits. Email is read-only and refreshes from the
+provider at sign-in; local display-name edits are retained. Admin user management
+does not grant access to users' private tasks.
+
+If the last admin loses access to the identity provider, recover the original
+provider identity or restore a known-good backup. There is intentionally no
+unauthenticated admin-reset route.
+
+## Storage, backup, and upgrades
+
+Task creation/completion timestamps are UTC; the UI formats them locally.
+There are no due dates, schedules, labels, or recurrence in this version.
+Completing an already-completed task keeps its original completion timestamp.
+
+Keep a separate protected backup of the JSON config. For a simple consistent
+database backup, stop the app and copy the **whole** data directory or take a
+volume snapshot, then restart it. For Compose, one PowerShell example is:
+
+```powershell
+$container = docker compose ps --all --quiet taskoutpost
+docker compose stop taskoutpost
+docker cp "${container}:/data" .\backup-data
+docker compose start taskoutpost
+```
+
+Use a new backup destination each time. Do not copy just the main live database
+file: WAL contents may not have been checkpointed. For online backups, use a
+SQLite-consistent backup tool. Backups contain private tasks and user information.
+
+Restore only while the app is stopped. Copy the full saved data into the data
+volume, restore config separately, and ensure the data is owned by UID/GID 10001.
+Validate the restored installation before removing the backup. Session state is
+also restored, so an unexpired session may become usable again.
+
+Migrations apply automatically at startup. Back up before upgrading. An older
+binary may not understand a newer schema; rollback means restoring a compatible
+database backup along with the prior binary/image. Running multiple replicas or
+sharing a live SQLite database across network filesystems is unsupported.

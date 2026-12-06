@@ -1,0 +1,9 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+  </Configurations>
+  <Project Path="TaskOutpost.App/TaskOutpost.App.csproj" />
+  <Project Path="TaskOutpost.Core/TaskOutpost.Core.csproj" />
+  <Project Path="TaskOutpost.Tests/TaskOutpost.Tests.csproj" />
+  <Project Path="TaskOutpost.UiTests/TaskOutpost.UiTests.csproj" />
+</Solution>

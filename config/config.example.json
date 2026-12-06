@@ -1,0 +1,14 @@
+{
+  "bind": "0.0.0.0:3000",
+  "public_url": "https://tasks.example.com",
+  "database_directory": "/data",
+  "bootstrap_secret": "replace-with-at-least-32-random-bytes",
+  "session_hours": 168,
+  "allow_insecure_loopback": false,
+  "oidc": {
+    "issuer": "https://id.example.com",
+    "client_id": "replace-with-pocket-id-client-id",
+    "client_secret": "replace-with-pocket-id-client-secret",
+    "display_name": "Pocket ID"
+  }
+}

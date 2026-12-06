@@ -1,0 +1,16 @@
+services:
+  taskoutpost:
+    build: .
+    image: taskoutpost:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:3000"
+    volumes:
+      - ./config:/config:ro
+      - taskoutpost-data:/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+volumes:
+  taskoutpost-data:

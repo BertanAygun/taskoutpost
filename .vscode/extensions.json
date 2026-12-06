@@ -1,0 +1,17 @@
+{
+  "recommendations": [
+    "rust-lang.rust-analyzer",
+    "ms-vscode.cpptools",
+    "tamasfe.even-better-toml",
+    "JetBrains.kotlin-server",
+    "ms-dotnettools.csharp",
+    "microsoft-winappcli.winapp",
+    "dbaeumer.vscode-eslint",
+    "esbenp.prettier-vscode",
+    "ms-azuretools.vscode-containers",
+    "redhat.vscode-yaml"
+  ],
+  "unwantedRecommendations": [
+    "rust-lang.rust"
+  ]
+}

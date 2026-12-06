@@ -1,0 +1,492 @@
+openapi: 3.0.3
+info:
+  title: Task Outpost API
+  version: 0.1.0
+  description: |
+    Browser sign-in uses /auth/login and /auth/callback. Cookie mutations require
+    the matching Origin and X-CSRF-Token from /api/v1/me. Native apps use the
+    verifier-bound browser approval endpoints and Authorization: Bearer credentials.
+    Bearer requests must omit Origin and cookies; they do not use CSRF tokens.
+    Tasks have no due dates. All timestamps are server-generated UTC instants.
+security:
+  - session: []
+  - native: []
+paths:
+  /api/v1/native/start:
+    post:
+      security: []
+      description: Native only; rejects Origin and Cookie headers. Requests expire in ten minutes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [platform, code_challenge]
+              properties:
+                platform:
+                  type: string
+                  enum: [android, windows]
+                code_challenge:
+                  type: string
+                  description: Unpadded base64url SHA256 of an RFC 7636 verifier
+                  minLength: 43
+                  maxLength: 43
+      responses:
+        "201":
+          description: Open verification_uri in the system browser; compare verification_code
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NativeStart"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "429":
+          description: Too many active sign-in requests; retry later
+  /auth/native/{id}:
+    get:
+      security: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        "303":
+          description: Binds this browser to the request with an HttpOnly cookie and returns to web sign-in
+        "400":
+          $ref: "#/components/responses/Invalid"
+  /api/v1/native/request:
+    get:
+      security: []
+      responses:
+        "200":
+          description: App request bound to this browser; never includes the native verifier or credential
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NativeRequest"
+        "204":
+          description: No live request in this browser
+    post:
+      description: Explicitly approve using a web cookie session, Origin and CSRF; bearer sessions cannot approve.
+      security:
+        - session: []
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      responses:
+        "204":
+          description: Approved for the signed-in active user; native app may redeem once
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/native/token:
+    post:
+      security: []
+      description: Native only. Poll at the returned interval. Successful exchange consumes the request atomically.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request_id, code_verifier]
+              properties:
+                request_id:
+                  type: string
+                code_verifier:
+                  type: string
+                  minLength: 43
+                  maxLength: 128
+      responses:
+        "200":
+          description: Native bearer credential; store only in platform-protected storage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NativeCredential"
+        "202":
+          description: Awaiting explicit approval; no response body
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "401":
+          description: Expired, replayed, unknown, wrong verifier, or account is not active
+  /api/v1/status:
+    get:
+      security: []
+      responses:
+        "200":
+          description: Public setup state and provider label
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Status"
+  /auth/login:
+    post:
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                bootstrap_secret:
+                  type: string
+                  description: Required only before initial admin bootstrap
+      responses:
+        "200":
+          description: Sets login-flow cookie; navigate browser to the returned URL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [url]
+                properties:
+                  url:
+                    type: string
+                    format: uri
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /auth/callback:
+    get:
+      security: []
+      parameters:
+        - in: query
+          name: state
+          required: true
+          schema:
+            type: string
+        - in: query
+          name: code
+          schema:
+            type: string
+        - in: query
+          name: error
+          schema:
+            type: string
+      responses:
+        "303":
+          description: Returns to the app with a session or auth result; validates state and flow cookie
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /auth/logout:
+    post:
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      responses:
+        "204":
+          description: Session revoked and cookie removed
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/me:
+    get:
+      responses:
+        "200":
+          description: Current user and session CSRF token
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    patch:
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [display_name]
+              properties:
+                display_name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+      responses:
+        "200":
+          $ref: "#/components/responses/User"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/users:
+    get:
+      responses:
+        "200":
+          description: Admin-only list including pending and disabled users
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/User"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/users/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    patch:
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [role, status]
+              properties:
+                role:
+                  $ref: "#/components/schemas/Role"
+                status:
+                  $ref: "#/components/schemas/AccountStatus"
+      responses:
+        "200":
+          $ref: "#/components/responses/User"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Would remove the last active admin
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/v1/tasks:
+    get:
+      responses:
+        "200":
+          description: Current user's pending and completed tasks, newest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Task"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [title]
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
+      responses:
+        "201":
+          description: Created task
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/tasks/{id}/complete:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+      responses:
+        "200":
+          description: Completed task; repeats preserve the original completion timestamp
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+components:
+  securitySchemes:
+    native:
+      type: http
+      scheme: bearer
+      description: Opaque native-only session, never a provider token or a browser cookie value
+    session:
+      type: apiKey
+      in: cookie
+      name: __Host-taskoutpost_session
+      description: HTTP loopback development uses taskoutpost_session instead
+  parameters:
+    Id:
+      in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Csrf:
+      in: header
+      name: X-CSRF-Token
+      required: false
+      description: Required with cookie authentication; omit for native bearer authentication
+      schema:
+        type: string
+  responses:
+    User:
+      description: Updated user
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/User"
+    Unauthorized:
+      description: No active authenticated session
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Origin/CSRF validation failed, or insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Invalid:
+      description: Invalid field content
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Resource not found or belongs to another user
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    NativeStart:
+      type: object
+      required:
+        [request_id, verification_uri, verification_code, expires_in, interval]
+      properties:
+        request_id:
+          type: string
+        verification_uri:
+          type: string
+          format: uri
+        verification_code:
+          type: string
+        expires_in:
+          type: integer
+        interval:
+          type: integer
+    NativeRequest:
+      type: object
+      required: [platform, verification_code, expires_at, approved]
+      properties:
+        platform:
+          type: string
+          enum: [android, windows]
+        verification_code:
+          type: string
+        expires_at:
+          type: integer
+          format: int64
+        approved:
+          type: boolean
+    NativeCredential:
+      type: object
+      required: [token, expires_at]
+      properties:
+        token:
+          type: string
+        expires_at:
+          type: integer
+          format: int64
+    Role:
+      type: string
+      enum: [admin, member]
+    AccountStatus:
+      type: string
+      enum: [pending, active, disabled]
+    User:
+      type: object
+      required: [id, display_name, email, role, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+        email:
+          type: string
+          format: email
+        role:
+          $ref: "#/components/schemas/Role"
+        status:
+          $ref: "#/components/schemas/AccountStatus"
+        created_at:
+          type: string
+          format: date-time
+    Task:
+      type: object
+      required: [id, title, created_at, completed_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+    Me:
+      type: object
+      required: [user, csrf_token]
+      properties:
+        user:
+          $ref: "#/components/schemas/User"
+        csrf_token:
+          type: string
+    Status:
+      type: object
+      required: [bootstrap_required, provider_name]
+      properties:
+        bootstrap_required:
+          type: boolean
+        provider_name:
+          type: string
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
