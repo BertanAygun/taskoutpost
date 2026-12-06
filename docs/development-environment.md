@@ -87,7 +87,7 @@ port 3000; the browser origin and configured callback use port 5173.
 | Regenerate API types | `npm run generate:api` |
 | Browser installation | `npx playwright install chromium` |
 | Real browser journeys | `npm run test:e2e` |
-| Rust lint, after E2E generates web assets | `cargo clippy --locked --manifest-path .\server\Cargo.toml --all-targets --features bundled-ui -- -D warnings` |
+| Rust lint, after E2E generates web assets | `cargo clippy --locked --manifest-path .\server\Cargo.toml --all-targets --features bundled-ui,test-clock -- -D warnings` |
 
 Tests use temporary databases and a local OIDC protocol fixture that signs real
 tokens and validates PKCE/client credentials. No actual Pocket ID account or

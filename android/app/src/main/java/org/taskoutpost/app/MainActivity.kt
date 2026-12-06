@@ -15,11 +15,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -34,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -115,6 +116,11 @@ fun OutpostContent(controller: AppController, openBrowser: (String) -> Unit) {
                         color = MaterialTheme.colorScheme.error,
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Assertive },
                     )
+                    if (state.user != null) {
+                        TextButton(onClick = { controller.refresh() }, enabled = !state.busy) {
+                            Text("Retry")
+                        }
+                    }
                 }
                 state.notice?.let {
                     Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
@@ -169,57 +175,125 @@ fun OutpostContent(controller: AppController, openBrowser: (String) -> Unit) {
 
 @Composable
 private fun Tasks(state: ScreenState, controller: AppController) {
-    var title by rememberSaveable { mutableStateOf("") }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = title,
-            onValueChange = { title = it },
-            label = { Text("What needs doing?") },
-            modifier = Modifier.weight(1f),
-            enabled = !state.busy,
-            singleLine = true,
-        )
-        Button(
-            enabled = !state.busy && title.isNotBlank(),
-            onClick = {
-                controller.add(title).invokeOnCompletion {
-                    if (controller.state.value.error == null) title = ""
-                }
-            },
-        ) {
-            Text("Add task")
+    if (state.user?.timezone == null) {
+        Text("Confirm your timezone", style = MaterialTheme.typography.titleLarge)
+        Text("Today and due dates use your timezone. Check the suggestion from this device.")
+        TimezoneSetting(state, controller, "Confirm timezone")
+    } else {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = state.entry,
+                onValueChange = controller::entry,
+                label = { Text("What needs doing?") },
+                modifier = Modifier.weight(1f),
+                enabled = !state.busy,
+                singleLine = true,
+            )
+            Button(
+                enabled = !state.busy && state.entry.isNotBlank(),
+                onClick = { controller.preview() },
+            ) {
+                Text("Preview")
+            }
         }
+        Text("Add a date or repeat: tomorrow, 2027-04-01, every 2 weeks, every! 3 days.")
+        state.todayDate?.let { Text("Today is $it in ${state.user?.timezone}.") }
     }
     LazyColumn(
+        modifier = Modifier.testTag("tasks-list"),
         contentPadding = PaddingValues(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item { Text("To do", style = MaterialTheme.typography.titleLarge) }
-        if (state.tasks.none { it.completedAt == null }) item { Text("Nothing to do yet.") }
-        items(state.tasks.filter { it.completedAt == null }, key = { it.id }) { task ->
-            TaskCard(task, state.busy) { controller.complete(task.id) }
+        state.preview?.let { preview ->
+            item(key = "preview") { PreviewCard(preview, state.busy, controller) }
         }
-        item {
-            HorizontalDivider()
-            Text("Completed", style = MaterialTheme.typography.titleLarge)
+        val complete: (String) -> Unit = { controller.complete(it) }
+        section("Overdue", state.overdue, "Nothing overdue.", state.busy, complete)
+        section("Today", state.today, "Nothing due today.", state.busy, complete)
+        section("Upcoming", state.upcoming, "Nothing upcoming.", state.busy, null)
+        if (state.undated.isNotEmpty()) {
+            section("Undated", state.undated, "", state.busy, complete)
         }
-        if (state.tasks.none { it.completedAt != null })
-            item { Text("Completed tasks will appear here.") }
-        items(state.tasks.filter { it.completedAt != null }, key = { it.id }) { task ->
-            TaskCard(task, state.busy) {}
+        section("History", state.history, "Finished tasks will appear here.", state.busy, null)
+    }
+}
+
+private fun LazyListScope.section(
+    title: String,
+    occurrences: List<Occurrence>,
+    empty: String,
+    busy: Boolean,
+    complete: ((String) -> Unit)?,
+) {
+    item(key = "$title-heading") { Text(title, style = MaterialTheme.typography.titleLarge) }
+    if (occurrences.isEmpty()) item(key = "$title-empty") { Text(empty) }
+    items(occurrences, key = { "$title-${it.id}" }) { occurrence ->
+        OccurrenceCard(occurrence, busy, complete?.let { action -> { action(occurrence.id) } })
+    }
+}
+
+private fun PreviewDate.label(): String = if (conditional) "$date (if done on time)" else date
+
+@Composable
+private fun PreviewCard(preview: TaskPreview, busy: Boolean, controller: AppController) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Check before adding", style = MaterialTheme.typography.titleMedium)
+            Text(preview.title, style = MaterialTheme.typography.titleLarge)
+            Text("Due: ${preview.dueDate}")
+            if ("due_date_defaulted_to_today" in preview.warnings) {
+                Text("No date was given, so it is due today.")
+            }
+            Text(preview.recurrence?.label() ?: "Does not repeat")
+            if (preview.dates.isNotEmpty()) {
+                Text("Dates: ${preview.dates.joinToString { it.label() }}")
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { controller.confirm() }, enabled = !busy) { Text("Confirm") }
+                TextButton(onClick = controller::cancelPreview, enabled = !busy) { Text("Cancel") }
+            }
         }
     }
 }
 
 @Composable
-private fun TaskCard(task: TaskItem, busy: Boolean, complete: () -> Unit) {
+private fun OccurrenceCard(occurrence: Occurrence, busy: Boolean, onComplete: (() -> Unit)?) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(task.title, style = MaterialTheme.typography.titleMedium)
-            Text("Created: ${localTime(task.createdAt)}")
-            if (task.completedAt != null) Text("Completed: ${localTime(task.completedAt)}")
-            else Button(onClick = complete, enabled = !busy) { Text("Complete ${task.title}") }
+            Text(occurrence.title, style = MaterialTheme.typography.titleMedium)
+            occurrence.dueDate?.let { Text("Due: $it") }
+            occurrence.recurrence?.let { Text(it.label()) }
+            val completed = occurrence.completedAt?.let { localTime(it) } ?: "time unknown"
+            when (occurrence.status) {
+                OccurrenceStatus.COMPLETED -> Text("Completed: $completed")
+                OccurrenceStatus.NOT_DONE ->
+                    Text("Not done", color = MaterialTheme.colorScheme.error)
+                OccurrenceStatus.CANCELLED -> Text("Cancelled")
+                OccurrenceStatus.PENDING -> {}
+            }
+            if (occurrence.status == OccurrenceStatus.PENDING && onComplete != null) {
+                Button(onClick = onComplete, enabled = !busy) {
+                    Text("Complete ${occurrence.title}")
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun TimezoneSetting(state: ScreenState, controller: AppController, action: String) {
+    val current = state.user?.timezone ?: ZoneId.systemDefault().id
+    var zone by rememberSaveable(current) { mutableStateOf(current) }
+    OutlinedTextField(
+        value = zone,
+        onValueChange = { zone = it },
+        label = { Text("Timezone") },
+        enabled = !state.busy,
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = true,
+    )
+    Button(onClick = { controller.timezone(zone) }, enabled = !state.busy && zone.isNotBlank()) {
+        Text(action)
     }
 }
 
@@ -241,6 +315,8 @@ private fun Profile(state: ScreenState, controller: AppController) {
     Button(onClick = { controller.profile(name) }, enabled = !state.busy && name.isNotBlank()) {
         Text("Save profile")
     }
+    Text("Your timezone: ${user.timezone ?: "not confirmed"}")
+    TimezoneSetting(state, controller, "Save timezone")
 }
 
 @Composable

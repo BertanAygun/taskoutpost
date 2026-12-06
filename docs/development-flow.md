@@ -60,6 +60,38 @@ accepted records as history. If a decision changes materially, add a new ADR,
 mark the old one Superseded, and link both records and index entries to the
 replacement. Do not silently rewrite the old rationale.
 
+## Agent roles
+
+Each implementation request goes through three repository custom agents in
+`.github\agents\` ([ADR 12](adr/adr_12.md)):
+
+```text
+User question or GitHub issue
+  -> thinker:   clarify, read ADRs, write/update ADR if needed, complete guidelines
+  -> developer: implement, write and run tests, commit
+  -> reviewer:  review against ADRs and code patterns
+       CHANGES_REQUESTED -> developer fixes or rebuts, commits, re-requests review
+       APPROVED          -> developer reports to thinker -> summary to the user
+```
+
+| Agent | Responsibilities | Does not |
+| --- | --- | --- |
+| `thinker` | Reads the issue, README, plan, ADRs, and relevant code. Asks clarifying questions in interactive sessions; in autopilot, records explicit assumptions instead. Decides whether an ADR is needed and writes it with the index. Makes sure acceptance criteria, contracts, and required tests are documented. Invokes `developer` with a self-contained handoff. | Write production code or tests. |
+| `developer` | Implements exactly what the ADRs and guidelines specify. Writes and runs the required tests. Commits on the requested branch, or on an `agent/<topic>` branch instead of `main`. Invokes `reviewer`, then fixes or rebuts each finding with evidence. | Invent behavior, contract, data, or security decisions; it returns those questions to `thinker`. Claim unrun checks. |
+| `reviewer` | Reviews the commit range, branch, or PR against ADRs, the Copilot instructions, and [code patterns](code-patterns.md). Returns `Verdict: APPROVED` or `Verdict: CHANGES_REQUESTED` with findings that cite pattern IDs or ADR sections. | Edit files or change Git state. |
+
+The review loop repeats until the reviewer approves and the developer agrees.
+It escalates to `thinker` or the user, instead of looping, when one
+disagreement lasts two rounds, when a finding needs a design change, or after
+five rounds. If an environment does not let one agent invoke another, the agent
+returns its handoff, and the calling session starts the next agent. Routine
+fixes that follow existing ADRs still go through the developer and reviewer;
+the thinker simply skips writing an ADR.
+
+[Code patterns](code-patterns.md) is the shared rulebook for the developer and
+reviewer. When the thinker or reviewer finds a reusable convention that is not
+yet written down, add it there with a new ID.
+
 ## Change loop
 
 1. **Understand:** read the request, relevant code, ADRs, and existing tests.

@@ -11,23 +11,42 @@ use tower::ServiceExt;
 
 use crate::{
     AppState, auth,
+    clock::ManualClock,
     config::Config,
     models::{AccountStatus, Role},
     oidc::{Identity, Oidc},
     storage,
 };
 
+const VALID_DEFINITION: &str =
+    r#"{"title":"Task","due_date":"2027-03-10","timezone":"UTC","recurrence":null}"#;
+
 struct TestApp {
     state: AppState,
+    clock: Arc<ManualClock>,
     _directory: tempfile::TempDir,
 }
 
 impl TestApp {
     async fn native(&self, method: &str, path: &str, token: Option<&str>, body: Value) -> Response {
+        self.native_with(method, path, token, body, &[]).await
+    }
+
+    async fn native_with(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Value,
+        headers: &[(&str, &str)],
+    ) -> Response {
         let mut builder = Request::builder()
             .method(method)
             .uri(path)
             .header("content-type", "application/json");
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
         if let Some(token) = token {
             builder = builder.header("authorization", format!("Bearer {token}"));
         }
@@ -40,7 +59,10 @@ impl TestApp {
     }
 
     async fn new() -> Self {
-        let directory = tempfile::tempdir().expect("temporary database");
+        Self::open(tempfile::tempdir().expect("temporary database")).await
+    }
+
+    async fn open(directory: tempfile::TempDir) -> Self {
         let config: Config = serde_json::from_value(json!({
             "bind": "127.0.0.1:0",
             "public_url": "https://tasks.example.test",
@@ -68,12 +90,16 @@ impl TestApp {
         let oidc = Oidc::from_metadata(&config, metadata, reqwest::Client::new())
             .expect("test OIDC client");
         let pool = storage::connect(&config).await.expect("migrate database");
+        let clock = Arc::new(ManualClock::default());
+        clock.set(Some("2027-03-10T12:00:00Z".parse().expect("instant")));
         Self {
             state: AppState {
                 config: Arc::new(config),
                 pool,
                 oidc: Arc::new(oidc),
+                clock: clock.clone(),
             },
+            clock,
             _directory: directory,
         }
     }
@@ -167,20 +193,22 @@ async fn native_handoff_requires_explicit_browser_approval_and_single_use_verifi
     .await;
     assert_eq!(native_me["user"]["id"], admin.id);
     assert_eq!(native_me["csrf_token"], "");
-    let task = body(
-        app.native(
+    app.set_timezone(&admin, "UTC").await;
+    let response = app
+        .native_with(
             "POST",
-            "/api/v1/tasks",
+            "/api/v1/task-definitions",
             Some(token),
-            json!({"title":"Native task"}),
+            json!({"title":"Native task","due_date":"2027-03-10","timezone":"UTC","recurrence":null}),
+            &[("idempotency-key", &uuid::Uuid::new_v4().to_string())],
         )
-        .await,
-    )
-    .await;
-    assert_eq!(task["title"], "Native task");
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let task = body(response).await;
+    assert_eq!(task["occurrence"]["title"], "Native task");
     let path = format!(
-        "/api/v1/tasks/{}/complete",
-        task["id"].as_str().expect("task ID")
+        "/api/v1/occurrences/{}/complete",
+        task["occurrence"]["id"].as_str().expect("task ID")
     );
     let first = body(app.native("POST", &path, Some(token), Value::Null).await).await;
     assert_eq!(
@@ -282,9 +310,14 @@ async fn native_flows_expire_and_native_sessions_obey_permissions_and_revocation
             .bind(auth::hash(&token)).bind(&member.id).bind(chrono::Utc::now().timestamp()+3600)
             .execute(&app.state.pool).await.expect("native session");
     assert_eq!(
-        app.native("GET", "/api/v1/tasks", Some(&token), Value::Null)
-            .await
-            .status(),
+        app.native(
+            "GET",
+            "/api/v1/occurrences?view=today",
+            Some(&token),
+            Value::Null
+        )
+        .await
+        .status(),
         StatusCode::UNAUTHORIZED
     );
     let member_path = format!("/api/v1/users/{}", member.id);
@@ -305,30 +338,28 @@ async fn native_flows_expire_and_native_sessions_obey_permissions_and_revocation
             .status(),
         StatusCode::FORBIDDEN
     );
-    let task = body(
-        app.request(
-            "POST",
-            "/api/v1/tasks",
-            Some(&admin_auth),
-            json!({"title":"Admin private task"}),
-        )
-        .await,
-    )
-    .await;
+    app.set_timezone(&admin, "UTC").await;
+    app.set_timezone(&member, "UTC").await;
+    let task = app.add(&admin_auth, "Admin private task").await;
     assert_eq!(
         body(
-            app.native("GET", "/api/v1/tasks", Some(&token), Value::Null)
-                .await
+            app.native(
+                "GET",
+                "/api/v1/occurrences?view=today",
+                Some(&token),
+                Value::Null
+            )
+            .await
         )
-        .await,
+        .await["items"],
         json!([])
     );
     assert_eq!(
         app.native(
             "POST",
             &format!(
-                "/api/v1/tasks/{}/complete",
-                task["id"].as_str().expect("ID")
+                "/api/v1/occurrences/{}/complete",
+                task["occurrence"]["id"].as_str().expect("ID")
             ),
             Some(&token),
             Value::Null
@@ -420,6 +451,96 @@ impl TestApp {
             .await
     }
 
+    fn at(&self, instant: &str) {
+        self.clock.set(Some(instant.parse().expect("instant")));
+    }
+
+    async fn set_timezone(&self, user: &crate::models::User, timezone: &str) {
+        sqlx::query("UPDATE users SET timezone = ? WHERE id = ?")
+            .bind(timezone)
+            .bind(&user.id)
+            .execute(&self.state.pool)
+            .await
+            .expect("set timezone");
+    }
+
+    async fn define_with_key(
+        &self,
+        (token, csrf): &(String, String),
+        body: Value,
+        key: &str,
+    ) -> Response {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/api/v1/task-definitions")
+            .header("origin", "https://tasks.example.test")
+            .header("content-type", "application/json")
+            .header("cookie", format!("__Host-taskoutpost_session={token}"))
+            .header("x-csrf-token", csrf)
+            .header("idempotency-key", key)
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        self.raw(request).await
+    }
+
+    async fn define(&self, credentials: &(String, String), body: Value) -> Response {
+        self.define_with_key(credentials, body, &uuid::Uuid::new_v4().to_string())
+            .await
+    }
+
+    async fn preview(&self, credentials: &(String, String), text: &str) -> Value {
+        let response = self
+            .request(
+                "POST",
+                "/api/v1/task-previews",
+                Some(credentials),
+                json!({"text":text}),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "preview {text}");
+        body(response).await
+    }
+
+    /// Previews entry text and confirms it, as clients do.
+    async fn add(&self, credentials: &(String, String), text: &str) -> Value {
+        let preview = self.preview(credentials, text).await;
+        let response = self
+            .define(
+                credentials,
+                json!({
+                    "title": preview["title"],
+                    "due_date": preview["due_date"],
+                    "timezone": preview["timezone"],
+                    "recurrence": preview["recurrence"],
+                }),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::CREATED, "create {text}");
+        body(response).await
+    }
+
+    async fn view(&self, credentials: &(String, String), view: &str) -> Value {
+        let response = self
+            .request(
+                "GET",
+                &format!("/api/v1/occurrences?view={view}"),
+                Some(credentials),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "view {view}");
+        body(response).await
+    }
+
+    async fn complete(&self, credentials: &(String, String), id: &Value) -> Value {
+        let path = format!("/api/v1/occurrences/{}/complete", id.as_str().expect("ID"));
+        let response = self
+            .request("POST", &path, Some(credentials), Value::Null)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "complete {id}");
+        body(response).await
+    }
+
     async fn raw(&self, request: Request<Body>) -> Response {
         crate::router(self.state.clone())
             .oneshot(request)
@@ -480,67 +601,439 @@ async fn task_history_is_private_persistent_and_completion_is_idempotent() {
         .execute(&app.state.pool)
         .await
         .expect("activate");
+    app.set_timezone(&admin, "UTC").await;
+    app.set_timezone(&member, "UTC").await;
     let admin_auth = app.credentials(&admin).await;
     let member_auth = app.credentials(&member).await;
-    let response = app
-        .request(
-            "POST",
-            "/api/v1/tasks",
-            Some(&admin_auth),
-            json!({"title":"  First task  "}),
-        )
-        .await;
-    assert_eq!(response.status(), StatusCode::CREATED);
-    let task = body(response).await;
+    let created = app.add(&admin_auth, "  First task  ").await;
+    let task = &created["occurrence"];
     assert_eq!(task["title"], "First task");
+    assert_eq!(task["due_date"], "2027-03-10");
+    assert_eq!(task["status"], "pending");
     assert!(task["completed_at"].is_null());
-    chrono::DateTime::parse_from_rfc3339(task["created_at"].as_str().expect("date"))
-        .expect("UTC timestamp");
+    assert!(task["recurrence"].is_null());
     assert!(task["created_at"].as_str().expect("date").ends_with('Z'));
     let id = task["id"].as_str().expect("id");
-    assert_eq!(
-        body(
-            app.request("GET", "/api/v1/tasks", Some(&member_auth), Value::Null)
-                .await
-        )
-        .await,
-        json!([])
-    );
-    let complete = format!("/api/v1/tasks/{id}/complete");
-    assert_eq!(
-        app.request("POST", &complete, Some(&member_auth), Value::Null)
-            .await
-            .status(),
-        StatusCode::NOT_FOUND
-    );
+    assert_eq!(app.view(&member_auth, "today").await["items"], json!([]));
+    assert_eq!(app.view(&member_auth, "history").await["items"], json!([]));
+    let occurrence = format!("/api/v1/occurrences/{id}");
+    let complete = format!("{occurrence}/complete");
+    for path in [&occurrence, &complete] {
+        let method = if path == &complete { "POST" } else { "GET" };
+        let response = app
+            .request(method, path, Some(&member_auth), Value::Null)
+            .await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(body(response).await["code"], "not_found");
+    }
     let first = body(
         app.request("POST", &complete, Some(&admin_auth), Value::Null)
             .await,
     )
     .await;
+    app.at("2027-03-10T13:00:00Z");
     let second = body(
         app.request("POST", &complete, Some(&admin_auth), Value::Null)
             .await,
     )
     .await;
     assert_eq!(first, second);
-    assert_eq!(first["created_at"], task["created_at"]);
-    assert!(
-        first["completed_at"]
-            .as_str()
-            .expect("completed")
-            .ends_with('Z')
+    assert_eq!(first["occurrence"]["status"], "completed");
+    assert_eq!(
+        first["occurrence"]["completed_at"],
+        "2027-03-10T12:00:00.000Z"
     );
+    assert_eq!(first["occurrence"]["closure_reason"], "completed");
+    assert!(first["next_occurrence"].is_null());
+    assert!(first["next_due_date"].is_null());
+    let history = app.view(&admin_auth, "history").await;
+    assert_eq!(history["items"][0]["id"], id);
+    assert_eq!(app.view(&admin_auth, "today").await["items"], json!([]));
     let pool = storage::connect(&app.state.config)
         .await
         .expect("reopen database");
-    let completed: Option<String> =
-        sqlx::query_scalar("SELECT completed_at FROM tasks WHERE id = ?")
-            .bind(id)
-            .fetch_one(&pool)
+    let stored: (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT completed_at, completed_local_date FROM task_occurrences WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .expect("persisted occurrence");
+    assert_eq!(stored.0.as_deref(), Some("2027-03-10T12:00:00.000Z"));
+    assert_eq!(stored.1.as_deref(), Some("2027-03-10"));
+}
+
+#[tokio::test]
+async fn previews_and_creation_require_a_confirmed_timezone_and_idempotency_key() {
+    let app = TestApp::new().await;
+    let admin = app.account("admin", true).await;
+    let auth = app.credentials(&admin).await;
+    // 02:00 UTC is still the previous evening in New York.
+    app.at("2027-03-10T02:00:00Z");
+    let response = app
+        .request(
+            "POST",
+            "/api/v1/task-previews",
+            Some(&auth),
+            json!({"text":"Read"}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(body(response).await["code"], "timezone_required");
+    let today = app.view(&auth, "today").await;
+    assert_eq!(today["items"], json!([]));
+    assert!(today["today"].is_null() && today["timezone"].is_null());
+    let response = app
+        .request(
+            "PATCH",
+            "/api/v1/me",
+            Some(&auth),
+            json!({"timezone":"Mars/Base"}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body(response).await["code"], "invalid_timezone");
+    let user = body(
+        app.request(
+            "PATCH",
+            "/api/v1/me",
+            Some(&auth),
+            json!({"timezone":"America/New_York"}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(user["timezone"], "America/New_York");
+    assert_eq!(user["display_name"], "admin");
+
+    let fixed = app.preview(&auth, "Clean downstairs every 3 days").await;
+    assert_eq!(fixed["title"], "Clean downstairs");
+    assert_eq!(fixed["today"], "2027-03-09");
+    assert_eq!(fixed["due_date"], "2027-03-09");
+    assert_eq!(fixed["warnings"], json!(["due_date_defaulted_to_today"]));
+    assert_eq!(
+        fixed["recurrence"],
+        json!({"mode":"fixed","interval":{"count":3,"unit":"day"}})
+    );
+    let dates: Vec<&str> = fixed["dates"]
+        .as_array()
+        .expect("dates")
+        .iter()
+        .map(|date| {
+            assert_eq!(date["conditional"], false);
+            date["date"].as_str().expect("date")
+        })
+        .collect();
+    assert_eq!(
+        dates,
+        [
+            "2027-03-09",
+            "2027-03-12",
+            "2027-03-15",
+            "2027-03-18",
+            "2027-03-21"
+        ]
+    );
+    let relative = app
+        .preview(&auth, "Water plants every! 2 weeks tomorrow")
+        .await;
+    assert_eq!(relative["due_date"], "2027-03-10");
+    assert_eq!(relative["warnings"], json!([]));
+    assert_eq!(
+        relative["dates"][0],
+        json!({"date":"2027-03-10","conditional":false})
+    );
+    assert_eq!(
+        relative["dates"][1],
+        json!({"date":"2027-03-24","conditional":true})
+    );
+    for (text, code) in [
+        ("Clean every other day", "unsupported_schedule"),
+        ("Pay bills 2027-03-08", "due_date_in_past"),
+        ("Pay bills 2027-02-30", "invalid_date"),
+        ("Clean every 1001 days", "invalid_interval"),
+    ] {
+        let response = app
+            .request(
+                "POST",
+                "/api/v1/task-previews",
+                Some(&auth),
+                json!({"text":text}),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{text}");
+        assert_eq!(body(response).await["code"], code, "{text}");
+    }
+
+    let request = json!({
+        "title": fixed["title"],
+        "due_date": fixed["due_date"],
+        "timezone": fixed["timezone"],
+        "recurrence": fixed["recurrence"],
+    });
+    let response = app
+        .request(
+            "POST",
+            "/api/v1/task-definitions",
+            Some(&auth),
+            request.clone(),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body(response).await["code"], "idempotency_key_required");
+    let mut changed_zone = request.clone();
+    changed_zone["timezone"] = json!("UTC");
+    let response = app.define(&auth, changed_zone).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(body(response).await["code"], "timezone_changed");
+    let mut invalid_interval = request.clone();
+    invalid_interval["recurrence"]["interval"]["count"] = json!(0);
+    let response = app.define(&auth, invalid_interval).await;
+    assert_eq!(body(response).await["code"], "invalid_interval");
+
+    let key = uuid::Uuid::new_v4().to_string();
+    let response = app.define_with_key(&auth, request.clone(), &key).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let created = body(response).await;
+    assert_eq!(created["definition"]["recurrence"], fixed["recurrence"]);
+    assert_eq!(created["definition"]["timezone"], "America/New_York");
+    assert_eq!(created["occurrence"]["due_date"], "2027-03-09");
+    let replay = body(app.define_with_key(&auth, request.clone(), &key).await).await;
+    assert_eq!(replay, created);
+    let mut different = request;
+    different["title"] = json!("Something else");
+    let response = app.define_with_key(&auth, different, &key).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(body(response).await["code"], "idempotency_conflict");
+    let definitions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM task_definitions")
+        .fetch_one(&app.state.pool)
+        .await
+        .expect("count");
+    assert_eq!(definitions, 1);
+    app.add(&auth, "Water plants every! 2 weeks tomorrow").await;
+    let today = app.view(&auth, "today").await;
+    assert_eq!(today["today"], "2027-03-09");
+    assert_eq!(today["timezone"], "America/New_York");
+    assert_eq!(today["items"][0]["title"], "Clean downstairs");
+    assert_eq!(
+        app.view(&auth, "upcoming").await["items"][0]["title"],
+        "Water plants"
+    );
+}
+
+#[tokio::test]
+async fn fixed_schedules_close_missed_occurrences_and_catch_up_in_batches() {
+    let app = TestApp::new().await;
+    let admin = app.account("admin", true).await;
+    app.set_timezone(&admin, "UTC").await;
+    let auth = app.credentials(&admin).await;
+    app.at("2027-01-31T10:00:00Z");
+    let rent = app.add(&auth, "Pay rent every month").await;
+    let first = rent["occurrence"]["id"].as_str().expect("ID").to_owned();
+    app.at("2027-02-27T23:59:59Z");
+    let overdue = app.view(&auth, "overdue").await;
+    assert_eq!(overdue["items"][0]["id"], first.as_str());
+    assert_eq!(app.view(&auth, "today").await["items"], json!([]));
+
+    app.at("2027-02-28T00:30:00Z");
+    let today = app.view(&auth, "today").await;
+    assert_eq!(today["items"][0]["due_date"], "2027-02-28");
+    assert_eq!(app.view(&auth, "overdue").await["items"], json!([]));
+    let missed = &app.view(&auth, "history").await["items"][0];
+    assert_eq!(missed["id"], first.as_str());
+    assert_eq!(missed["status"], "not_done");
+    assert_eq!(missed["closure_reason"], "superseded");
+    assert_eq!(missed["closed_at"], "2027-02-28T00:00:00.000Z");
+    let response = app
+        .request(
+            "POST",
+            &format!("/api/v1/occurrences/{first}/complete"),
+            Some(&auth),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(body(response).await["code"], "occurrence_closed");
+    let completion = app.complete(&auth, &today["items"][0]["id"]).await;
+    assert_eq!(completion["occurrence"]["status"], "completed");
+    assert!(completion["next_occurrence"].is_null());
+    assert_eq!(completion["next_due_date"], "2027-03-31");
+
+    app.at("2027-03-31T00:00:00Z");
+    let today = app.view(&auth, "today").await;
+    assert_eq!(today["items"][0]["due_date"], "2027-03-31");
+    let history = app.view(&auth, "history").await;
+    let statuses: Vec<&str> = history["items"]
+        .as_array()
+        .expect("history")
+        .iter()
+        .map(|item| item["status"].as_str().expect("status"))
+        .collect();
+    assert_eq!(statuses, ["completed", "not_done"]);
+
+    let daily = app.add(&auth, "Stretch every day").await;
+    let definition = daily["definition"]["id"].as_str().expect("ID").to_owned();
+    // 642 days later needs more than one request's 500 transitions.
+    app.at("2029-01-01T12:00:00Z");
+    let response = app
+        .request(
+            "GET",
+            "/api/v1/occurrences?view=today",
+            Some(&auth),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()["retry-after"], "1");
+    assert_eq!(body(response).await["code"], "schedule_catch_up");
+    let today = app.view(&auth, "today").await;
+    assert_eq!(today["items"].as_array().expect("items").len(), 1);
+    assert_eq!(today["items"][0]["definition_id"], definition.as_str());
+    let (total, pending, dates, missed): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), SUM(status = 'pending'), COUNT(DISTINCT due_date), \
+         SUM(status = 'not_done' AND superseded_by_id IS NOT NULL) \
+         FROM task_occurrences WHERE definition_id = ?",
+    )
+    .bind(&definition)
+    .fetch_one(&app.state.pool)
+    .await
+    .expect("counts");
+    assert_eq!((total, pending, dates, missed), (643, 1, 643, 642));
+}
+
+#[tokio::test]
+async fn completion_relative_schedules_wait_for_completion() {
+    let app = TestApp::new().await;
+    let admin = app.account("admin", true).await;
+    app.set_timezone(&admin, "Europe/Istanbul").await;
+    let auth = app.credentials(&admin).await;
+    app.at("2027-01-31T08:00:00Z");
+    let created = app.add(&auth, "Water plants every! month").await;
+    let first = &created["occurrence"]["id"];
+    app.at("2027-03-15T08:00:00Z");
+    let overdue = app.view(&auth, "overdue").await;
+    assert_eq!(overdue["items"].as_array().expect("items").len(), 1);
+    assert_eq!(overdue["items"][0]["id"], *first);
+    assert_eq!(
+        overdue["items"][0]["recurrence"],
+        json!({"mode":"after_completion","interval":{"count":1,"unit":"month"}})
+    );
+    // 22:30 UTC is already the next day in Istanbul.
+    app.at("2027-03-15T22:30:00Z");
+    let completion = app.complete(&auth, first).await;
+    let next = &completion["next_occurrence"];
+    assert_eq!(next["due_date"], "2027-04-16");
+    assert_eq!(next["status"], "pending");
+    assert_eq!(completion["next_due_date"], "2027-04-16");
+    let replay = app.complete(&auth, first).await;
+    assert_eq!(replay["next_occurrence"]["id"], next["id"]);
+    let response = app
+        .request(
+            "POST",
+            &format!(
+                "/api/v1/occurrences/{}/complete",
+                next["id"].as_str().expect("ID")
+            ),
+            Some(&auth),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(body(response).await["code"], "not_active");
+    let (count, local): (i64, Option<String>) = sqlx::query_as(
+        "SELECT COUNT(*), MAX(completed_local_date) FROM task_occurrences WHERE definition_id = ?",
+    )
+    .bind(created["definition"]["id"].as_str())
+    .fetch_one(&app.state.pool)
+    .await
+    .expect("counts");
+    assert_eq!((count, local.as_deref()), (2, Some("2027-03-16")));
+    assert_eq!(
+        app.view(&auth, "upcoming").await["items"][0]["id"],
+        next["id"]
+    );
+}
+
+#[tokio::test]
+async fn upgrade_preserves_v0_1_tasks_as_undated_occurrences() {
+    let directory = tempfile::tempdir().expect("temporary database");
+    {
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(directory.path().join("taskoutpost.db"))
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let pool = sqlx::SqlitePool::connect_with(options)
             .await
-            .expect("persisted task");
-    assert_eq!(completed.as_deref(), first["completed_at"].as_str());
+            .expect("v0.1 database");
+        let mut migrator = sqlx::migrate!();
+        migrator.migrations = migrator
+            .migrations
+            .iter()
+            .filter(|migration| migration.version < 3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into();
+        migrator.run(&pool).await.expect("v0.1 schema");
+        sqlx::query(
+            "INSERT INTO users (id, issuer, subject, display_name, email, role, status, created_at) \
+             VALUES ('u1', 'https://id.example.test/', 'legacy', 'Legacy', 'l@example.test', \
+             'admin', 'active', '2026-01-01T00:00:00.000Z')",
+        )
+        .execute(&pool)
+        .await
+        .expect("user");
+        sqlx::query(
+            "INSERT INTO tasks (id, owner_id, title, created_at, completed_at) VALUES \
+             ('11111111-1111-4111-8111-111111111111', 'u1', 'Open task', '2026-01-02T00:00:00.000Z', NULL), \
+             ('22222222-2222-4222-8222-222222222222', 'u1', 'Done task', '2026-01-03T00:00:00.000Z', '2026-01-04T00:00:00.000Z')",
+        )
+        .execute(&pool)
+        .await
+        .expect("tasks");
+        pool.close().await;
+    }
+    let app = TestApp::open(directory).await;
+    let user: crate::models::User = sqlx::query_as("SELECT * FROM users WHERE id = 'u1'")
+        .fetch_one(&app.state.pool)
+        .await
+        .expect("user");
+    assert!(user.timezone.is_none());
+    let auth = app.credentials(&user).await;
+    let undated = app.view(&auth, "undated").await;
+    assert_eq!(undated["items"].as_array().expect("items").len(), 1);
+    let open = &undated["items"][0];
+    assert_eq!(open["id"], "11111111-1111-4111-8111-111111111111");
+    assert_eq!(open["title"], "Open task");
+    assert_eq!(open["created_at"], "2026-01-02T00:00:00.000Z");
+    assert!(open["due_date"].is_null() && open["recurrence"].is_null());
+    let history = app.view(&auth, "history").await;
+    assert_eq!(
+        history["items"][0]["id"],
+        "22222222-2222-4222-8222-222222222222"
+    );
+    assert_eq!(
+        history["items"][0]["completed_at"],
+        "2026-01-04T00:00:00.000Z"
+    );
+    assert_eq!(history["items"][0]["closed_at"], "2026-01-04T00:00:00.000Z");
+    assert_eq!(app.view(&auth, "today").await["items"], json!([]));
+    let done = app.complete(&auth, &open["id"]).await;
+    assert_eq!(done["occurrence"]["status"], "completed");
+    assert!(done["next_occurrence"].is_null());
+    let (definitions, distinct, tables): (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM task_definitions), \
+         (SELECT COUNT(DISTINCT definition_id) FROM task_occurrences), \
+         (SELECT COUNT(*) FROM sqlite_master WHERE name = 'tasks')",
+    )
+    .fetch_one(&app.state.pool)
+    .await
+    .expect("counts");
+    assert_eq!((definitions, distinct, tables), (2, 2, 0));
+    let violations: Vec<(String,)> = sqlx::query_as("PRAGMA foreign_key_check")
+        .fetch_all(&app.state.pool)
+        .await
+        .expect("foreign keys");
+    assert!(violations.is_empty());
 }
 
 #[tokio::test]
@@ -548,8 +1041,20 @@ async fn mutations_require_origin_csrf_and_valid_input() {
     let app = TestApp::new().await;
     let admin = app.account("admin", true).await;
     let credentials = app.credentials(&admin).await;
+    app.set_timezone(&admin, "UTC").await;
     assert_eq!(
-        app.request("GET", "/api/v1/tasks", None, Value::Null)
+        app.request(
+            "GET",
+            "/api/v1/occurrences?view=later",
+            Some(&credentials),
+            Value::Null
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        app.request("GET", "/api/v1/occurrences?view=today", None, Value::Null)
             .await
             .status(),
         StatusCode::UNAUTHORIZED
@@ -561,11 +1066,9 @@ async fn mutations_require_origin_csrf_and_valid_input() {
         "line\nbreak".to_owned(),
     ] {
         assert_eq!(
-            app.request(
-                "POST",
-                "/api/v1/tasks",
-                Some(&credentials),
-                json!({"title":title})
+            app.define(
+                &credentials,
+                json!({"title":title,"due_date":"2027-03-10","timezone":"UTC","recurrence":null})
             )
             .await
             .status(),
@@ -578,7 +1081,7 @@ async fn mutations_require_origin_csrf_and_valid_input() {
     ] {
         let request = Request::builder()
             .method("POST")
-            .uri("/api/v1/tasks")
+            .uri("/api/v1/task-definitions")
             .header("origin", origin)
             .header("x-csrf-token", csrf)
             .header(
@@ -586,27 +1089,25 @@ async fn mutations_require_origin_csrf_and_valid_input() {
                 format!("__Host-taskoutpost_session={}", credentials.0),
             )
             .header("content-type", "application/json")
-            .body(Body::from(r#"{"title":"CSRF attempt"}"#))
+            .body(Body::from(VALID_DEFINITION))
             .expect("request");
         assert_eq!(app.raw(request).await.status(), StatusCode::FORBIDDEN);
     }
     let request = Request::builder()
         .method("POST")
-        .uri("/api/v1/tasks")
+        .uri("/api/v1/task-definitions")
         .header(
             "cookie",
             format!("__Host-taskoutpost_session={}", credentials.0),
         )
         .header("content-type", "application/json")
-        .body(Body::from(r#"{"title":"No origin or token"}"#))
+        .body(Body::from(VALID_DEFINITION))
         .expect("request");
     assert_eq!(app.raw(request).await.status(), StatusCode::FORBIDDEN);
     assert_eq!(
-        app.request(
-            "POST",
-            "/api/v1/tasks",
-            Some(&credentials),
-            json!({"title":"Task", "due_date":"2026-01-01"})
+        app.define(
+            &credentials,
+            json!({"title":"Task","due_date":"2027-03-10","timezone":"UTC","recurrence":null,"labels":[]})
         )
         .await
         .status(),

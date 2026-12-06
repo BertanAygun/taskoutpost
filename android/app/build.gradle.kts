@@ -22,6 +22,8 @@ android {
             providers.environmentVariable("TASKOUTPOST_TEST_WEB_COOKIE").getOrElse("")
         testInstrumentationRunnerArguments["web_csrf"] =
             providers.environmentVariable("TASKOUTPOST_TEST_WEB_CSRF").getOrElse("")
+        testInstrumentationRunnerArguments["today"] =
+            providers.environmentVariable("TASKOUTPOST_TEST_TODAY").getOrElse("")
     }
     buildFeatures {
         compose = true

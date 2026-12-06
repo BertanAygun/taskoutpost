@@ -3,9 +3,9 @@
 A lightweight, self-hosted task manager for individuals and families who do not
 need all of Todoist.
 
-**Status: v0.1 implementation.** A Rust server, responsive web UI, Kotlin/Compose
-Android app, and C#/WinUI Windows app provide OpenID Connect sign-in, user
-management, and simple private tasks.
+**Status: v0.1 plus the first scheduling slice.** A Rust server, responsive web
+UI, Kotlin/Compose Android app, and C#/WinUI Windows app provide OpenID Connect
+sign-in, user management, and private tasks with due dates and recurrence.
 
 ## Available in the first version
 
@@ -13,14 +13,20 @@ management, and simple private tasks.
 - A controlled first-admin bootstrap and admin approval for later users.
 - Display-name profiles, provider-managed email, roles, and account disablement.
 - Add a task, mark it complete, and retain UTC creation/completion timestamps.
-- Private per-user task lists, with completed tasks kept visible.
+- Due dates, a confirmed per-user IANA timezone, and Overdue, Today, Upcoming,
+  and History views ([ADR 13](docs/adr/adr_13.md)).
+- Preview-then-confirm entry such as `Clean downstairs every 3 days`,
+  `Water plants every! 2 weeks`, or `Pay rent every month starting 2027-04-01`.
+- Fixed `every` schedules that close a missed occurrence as **Not done**, and
+  completion-relative `every!` schedules that wait for completion.
+- Private per-user task history; each due date is its own occurrence.
 - JSON configuration and separate config/database Docker mounts.
 - Native browser approval with protected, separately revocable app credentials.
 - Rust, Playwright, Compose, and Windows UI Automation tests and CI builds.
 - Linux Docker/server archives, a debug Android APK, and a self-contained WinUI ZIP.
 
-There are **no due dates, labels, schedules, or recurrence yet**. They are future
-work. Server executable archives and the WinUI app ZIP are distinct artifacts.
+Labels, schedule edits/archival, API keys, and MCP are **not implemented yet**.
+Server executable archives and the WinUI app ZIP are distinct artifacts.
 
 ## Longer-term goals
 
@@ -33,7 +39,7 @@ work. Server executable archives and the WinUI app ZIP are distinct artifacts.
 - Labels for grouping and filtering tasks, without complex project hierarchies.
 - A separate occurrence for every scheduled due date, preserving completion
   timestamps and historical task details.
-- Today and Overdue views once due dates are introduced.
+- Notifications, labels, and schedule editing in the native and web apps.
 - One Docker container for the web frontend, API, and embedded SQLite database.
   Persistent data lives in a mounted volume, not in the disposable container.
 
@@ -108,7 +114,7 @@ The APK is debug-signed; the WinUI ZIP is unpackaged and unsigned. Extract the
 whole Windows archive and run `TaskOutpost.App.exe`. Production signing,
 notifications, widgets, and offline synchronization remain follow-up work.
 
-## Future scheduled-task behavior (not implemented)
+## Scheduling and MCP design
 
 A **task definition** describes the work and its schedule. A **task occurrence**
 represents one specific due date and stores its own status and completion time.
@@ -117,23 +123,33 @@ Completing an occurrence does not move its due date or overwrite earlier work.
 For example, `Clean downstairs every 3 days`, confirmed with a start date of
 December 5, produces occurrences due December 5, 8, 11, and so on. Completing the
 December 5 occurrence on December 6 still leaves the next one due December 8.
-Missed dates remain separate overdue occurrences; they are not silently skipped.
+If December 5 is still pending when December 8 activates, it closes as **Not
+done**, preserving missed-work history without accumulating pending instances.
 
-The deferred scheduling design includes:
+The [data/API design](docs/data-api-design.md) specifies (the first slice, ADR 13,
+is implemented; schedule edits, archival, API keys, and MCP remain planned):
 
-- Due dates are date-only; due times and completion-relative recurrence are
-  deferred. Store actual completion instants in UTC.
+- Due dates are activation dates, stored as calendar dates. Future tasks appear
+  in Upcoming; pending tasks move from Today to Overdue the following day.
+  Actual completion instants remain UTC.
 - Each user has an IANA timezone. "Today" is their current local calendar date.
   Date-only due dates are not converted between timezones.
-- Today shows incomplete occurrences due today. Overdue shows incomplete
-  occurrences due before today. Undated tasks belong in a simple All Tasks list.
-- Initial recurrence supports `every day`, `every N days`, and
-  `every week` / `every N weeks`, anchored to a confirmed start date.
-- Natural-language entry also supports `today`, `tomorrow`, ISO dates, and
-  `#label` tokens. English only initially; ambiguous or unsupported schedules
-  require correction rather than a guessed rule.
-- Editing a recurring definition affects future dates only, with an explicit
-  effective date. It does not rewrite completed or already-due occurrences.
+- `every N days/weeks/months/years` follows a fixed start-date anchor and closes
+  superseded unfinished occurrences as Not done.
+- `every! N days/weeks/months/years` keeps one pending occurrence until completion,
+  then creates its successor relative to the actual completion date.
+- Separate definitions, schedule revisions, and occurrences, with a breaking
+  replacement API contract and a data-preserving migration from existing
+  undated tasks. Server and matching clients update together.
+- Deterministic English preview and explicit confirmation; labels remain deferred.
+- An HTTP `/mcp` endpoint in the Rust server, using per-user bearer API keys
+  provisioned/displayed once and rotatable/revocable from the web Profile page.
+  Initially this supports clients with configurable bearer headers, not
+  OAuth-only MCP clients.
+
+[ADR 10](docs/adr/adr_10.md) and [ADR 11](docs/adr/adr_11.md) record these designs.
+[ADR 13](docs/adr/adr_13.md) defines the implemented slice. No API-key or MCP
+runtime feature exists yet.
 
 See [the development plan](docs/development-plan.md) for milestones, data
 invariants, authentication details, and acceptance criteria.
@@ -169,6 +185,15 @@ for scheduling, history, and user isolation. Follow the
 automated verification, and record significant choices in the
 [ADR index](docs/adr/index.md). Repository-wide assistant guidance lives in
 [Copilot instructions](.github/copilot-instructions.md).
+
+Changes go through three custom agents in `.github\agents\`:
+
+- `thinker` clarifies the request and writes any needed ADR.
+- `developer` implements and tests the change.
+- `reviewer` checks it against the ADRs and the [code patterns](docs/code-patterns.md).
+
+Start with `thinker`, for example `/agent thinker` in the Copilot CLI or the
+agent picker in VS Code, and give it a request or a GitHub issue.
 
 Licensed under the [MIT license](LICENSE).
 

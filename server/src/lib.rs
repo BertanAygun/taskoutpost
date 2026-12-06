@@ -1,11 +1,16 @@
 mod auth;
+mod clock;
 pub mod config;
 mod error;
 mod http;
 mod models;
 mod native;
+mod occurrences;
 mod oidc;
+mod parser;
+mod schedule;
 mod storage;
+mod task_api;
 
 use std::sync::Arc;
 
@@ -24,17 +29,48 @@ struct AppState {
     config: Arc<Config>,
     pool: SqlitePool,
     oidc: Arc<oidc::Oidc>,
+    clock: Arc<dyn clock::Clock>,
 }
 
 pub async fn application(config: Config) -> anyhow::Result<Router> {
     config.validate()?;
     let pool = storage::connect(&config).await?;
     let oidc = oidc::Oidc::discover(&config).await?;
-    Ok(router(AppState {
+    #[cfg(feature = "test-clock")]
+    let manual = Arc::new(clock::ManualClock::default());
+    #[cfg(feature = "test-clock")]
+    let clock: Arc<dyn clock::Clock> = manual.clone();
+    #[cfg(not(feature = "test-clock"))]
+    let clock: Arc<dyn clock::Clock> = Arc::new(clock::SystemClock);
+    let app = router(AppState {
         config: Arc::new(config),
         pool,
         oidc: Arc::new(oidc),
-    }))
+        clock,
+    });
+    #[cfg(feature = "test-clock")]
+    let app = {
+        tracing::warn!("test-clock is enabled; POST /test/clock can change scheduling time");
+        app.merge(test_clock_router(manual))
+    };
+    Ok(app)
+}
+
+#[cfg(feature = "test-clock")]
+fn test_clock_router(manual: Arc<clock::ManualClock>) -> Router {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct SetClock {
+        now: Option<chrono::DateTime<chrono::Utc>>,
+    }
+
+    Router::new().route(
+        "/test/clock",
+        post(move |axum::Json(request): axum::Json<SetClock>| {
+            manual.set(request.now);
+            async { axum::http::StatusCode::NO_CONTENT }
+        }),
+    )
 }
 
 fn router(state: AppState) -> Router {
@@ -54,8 +90,14 @@ fn router(state: AppState) -> Router {
         .route("/api/v1/me", get(http::me).patch(http::update_profile))
         .route("/api/v1/users", get(http::users))
         .route("/api/v1/users/{id}", patch(http::update_user))
-        .route("/api/v1/tasks", get(http::tasks).post(http::create_task))
-        .route("/api/v1/tasks/{id}/complete", post(http::complete_task))
+        .route("/api/v1/task-previews", post(task_api::preview))
+        .route("/api/v1/task-definitions", post(task_api::create))
+        .route("/api/v1/occurrences", get(task_api::list))
+        .route("/api/v1/occurrences/{id}", get(task_api::get))
+        .route(
+            "/api/v1/occurrences/{id}/complete",
+            post(task_api::complete),
+        )
         .fallback(assets)
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(SetResponseHeaderLayer::overriding(

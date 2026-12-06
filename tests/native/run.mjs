@@ -110,6 +110,13 @@ try {
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
+  // Fix server time at noon UTC so "today" is 2027-03-10 in nearly every device zone.
+  const clock = await fetch(`${origin}/test/clock`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ now: "2027-03-10T12:00:00Z" }),
+  });
+  if (clock.status !== 204) throw new Error("Fixture clock could not be set");
   const admin = await signIn("admin", true);
   await signIn("member");
   await writeFile(
@@ -122,6 +129,7 @@ try {
     TASKOUTPOST_TEST_WEB_COOKIE: admin.cookie,
     TASKOUTPOST_TEST_WEB_CSRF: admin.csrf,
     TASKOUTPOST_TEST_PROFILE: directory,
+    TASKOUTPOST_TEST_TODAY: "2027-03-10",
     TASKOUTPOST_TEST_APP: path.join(
       root,
       "artifacts",

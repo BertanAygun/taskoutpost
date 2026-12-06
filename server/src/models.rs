@@ -26,16 +26,13 @@ pub struct User {
     pub role: Role,
     pub status: AccountStatus,
     pub created_at: String,
-}
-
-#[derive(Debug, Serialize, FromRow)]
-pub struct Task {
-    pub id: String,
-    pub title: String,
-    pub created_at: String,
-    pub completed_at: Option<String>,
+    pub timezone: Option<String>,
 }
 
 pub fn timestamp() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    format_instant(chrono::Utc::now())
+}
+
+pub fn format_instant(instant: chrono::DateTime<chrono::Utc>) -> String {
+    instant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }

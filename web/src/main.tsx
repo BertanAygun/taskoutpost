@@ -1,12 +1,19 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ApiError,
+  browserTimezone,
   errorMessage,
+  recurrenceLabel,
   request,
+  type Completion,
+  type Created,
   type Me,
+  type NewDefinition,
+  type Occurrence,
+  type OccurrenceList,
+  type Preview,
   type Status,
-  type Task,
   type User,
   type NativeRequest,
 } from "./api";
@@ -287,11 +294,23 @@ function Workspace({ me, setMe, onError, clearError }: WorkspaceProps) {
         </button>
       </nav>
       {tab === "tasks" ? (
-        <TaskList
-          csrf={me.csrf_token}
-          onError={onError}
-          clearError={clearError}
-        />
+        <>
+          {!me.user.timezone && (
+            <TimezonePrompt
+              me={me}
+              onUser={(user) => setMe({ ...me, user })}
+              onError={onError}
+              clearError={clearError}
+            />
+          )}
+          <TaskList
+            key={me.user.timezone ?? ""}
+            csrf={me.csrf_token}
+            timezone={me.user.timezone ?? null}
+            onError={onError}
+            clearError={clearError}
+          />
+        </>
       ) : tab === "profile" ? (
         <Profile
           me={me}
@@ -319,27 +338,100 @@ function Workspace({ me, setMe, onError, clearError }: WorkspaceProps) {
   );
 }
 
+function TimezonePrompt({
+  me,
+  onUser,
+  onError,
+  clearError,
+}: {
+  me: Me;
+  onUser: (user: User) => void;
+  onError: (error: unknown) => void;
+  clearError: () => void;
+}) {
+  const zone = browserTimezone();
+  const [busy, setBusy] = useState(false);
+  async function confirm() {
+    clearError();
+    setBusy(true);
+    try {
+      const user = await request<User>("/api/v1/me", {
+        method: "PATCH",
+        csrf: me.csrf_token,
+        body: { timezone: zone },
+      });
+      onUser(user);
+    } catch (error) {
+      onError(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <section className="card notice" aria-labelledby="timezone-heading">
+      <h2 id="timezone-heading">Confirm your timezone</h2>
+      <p>
+        Task Outpost uses your timezone to decide which tasks are due today.
+        Your browser reports <strong>{zone}</strong>.
+      </p>
+      <button disabled={busy} onClick={() => void confirm()}>
+        {busy ? "Saving..." : `Use ${zone}`}
+      </button>
+      <p className="hint">You can change it later in your profile.</p>
+    </section>
+  );
+}
+
+const views = ["overdue", "today", "upcoming", "undated", "history"] as const;
+type View = (typeof views)[number];
+type Lists = Record<View, Occurrence[]>;
+
+const confirmErrors: Record<string, string> = {
+  timezone_changed:
+    "Your timezone changed since this preview. Preview the task again.",
+  timezone_required: "Confirm your timezone before adding tasks.",
+  idempotency_conflict:
+    "This confirmation no longer matches the preview. Preview the task again.",
+  due_date_in_past:
+    "The due date is now in the past. Preview the task again to pick a new date.",
+};
+
 function TaskList({
   csrf,
+  timezone,
   onError,
   clearError,
 }: {
   csrf: string;
+  timezone: string | null;
   onError: (error: unknown) => void;
   clearError: () => void;
 }) {
-  const [tasks, setTasks] = useState<Task[] | null>(null);
-  const [title, setTitle] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [completing, setCompleting] = useState<string | null>(null);
+  const [lists, setLists] = useState<Lists | null>(null);
   const [loadError, setLoadError] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [text, setText] = useState("");
+  const [preview, setPreview] = useState<Preview | null>(null);
+  // One key per confirmed preview, reused if the same confirmation is retried.
+  const [idempotencyKey, setIdempotencyKey] = useState("");
+  const [busy, setBusy] = useState<"preview" | "confirm" | null>(null);
+  const [completing, setCompleting] = useState<string | null>(null);
+  const [notice, setNotice] = useState<ReactNode>(null);
   useEffect(() => {
     let cancelled = false;
     setLoadError(false);
-    request<Task[]>("/api/v1/tasks")
-      .then((tasks) => {
-        if (!cancelled) setTasks(tasks);
+    Promise.all(
+      views.map((view) =>
+        request<OccurrenceList>(`/api/v1/occurrences?view=${view}`),
+      ),
+    )
+      .then((results) => {
+        if (cancelled) return;
+        const loaded = {} as Lists;
+        views.forEach((view, index) => {
+          loaded[view] = results[index].items;
+        });
+        setLists(loaded);
       })
       .catch((error: unknown) => {
         if (!cancelled) {
@@ -350,127 +442,297 @@ function TaskList({
     return () => {
       cancelled = true;
     };
-    // The callback only reports errors; retry and mount drive data loading.
+    // The callback only reports errors; retry and mutations drive loading.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attempt]);
 
-  async function add(event: FormEvent) {
+  const refresh = () => setAttempt((n) => n + 1);
+
+  function discardPreview() {
+    setPreview(null);
+    setIdempotencyKey("");
+  }
+
+  async function showPreview(event: FormEvent) {
     event.preventDefault();
     clearError();
-    setBusy(true);
+    setNotice(null);
+    setBusy("preview");
     try {
-      const task = await request<Task>("/api/v1/tasks", {
+      const result = await request<Preview>("/api/v1/task-previews", {
         method: "POST",
         csrf,
-        body: { title },
+        body: { text },
       });
-      setTasks((tasks) => [task, ...(tasks ?? [])]);
-      setTitle("");
+      setPreview(result);
+      setIdempotencyKey(crypto.randomUUID());
     } catch (error) {
+      discardPreview();
       onError(error);
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
-  async function complete(task: Task) {
+
+  async function confirm() {
+    if (!preview) return;
     clearError();
-    setCompleting(task.id);
+    setBusy("confirm");
+    const body: NewDefinition = {
+      title: preview.title,
+      due_date: preview.due_date,
+      timezone: preview.timezone,
+      recurrence: preview.recurrence,
+    };
     try {
-      const updated = await request<Task>(`/api/v1/tasks/${task.id}/complete`, {
+      const created = await request<Created>("/api/v1/task-definitions", {
         method: "POST",
         csrf,
+        body,
+        headers: { "Idempotency-Key": idempotencyKey },
       });
-      setTasks(
-        (tasks) =>
-          tasks?.map((item) => (item.id === task.id ? updated : item)) ?? [],
+      discardPreview();
+      setText("");
+      setNotice(<>Added {created.occurrence.title}.</>);
+      refresh();
+    } catch (error) {
+      if (error instanceof ApiError && confirmErrors[error.code]) {
+        discardPreview();
+        onError(new Error(confirmErrors[error.code]));
+      } else {
+        onError(error);
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function complete(occurrence: Occurrence) {
+    clearError();
+    setNotice(null);
+    setCompleting(occurrence.id);
+    try {
+      const result = await request<Completion>(
+        `/api/v1/occurrences/${occurrence.id}/complete`,
+        { method: "POST", csrf },
       );
+      setNotice(
+        <>
+          Completed {occurrence.title}.
+          {result.next_due_date && (
+            <>
+              {" "}
+              Next: <DateOnly value={result.next_due_date} />
+            </>
+          )}
+        </>,
+      );
+      refresh();
     } catch (error) {
       onError(error);
+      if (error instanceof ApiError && error.status === 409) refresh();
     } finally {
       setCompleting(null);
     }
   }
+
+  function pending(label: string, items: Occurrence[], empty: string) {
+    const due = label !== "Upcoming";
+    return (
+      <>
+        <h3>
+          {label} <span className="count">{items.length}</span>
+        </h3>
+        {items.length === 0 && <p className="hint">{empty}</p>}
+        <ul className="task-list" aria-label={label}>
+          {items.map((item) => (
+            <li key={item.id}>
+              <div>
+                <strong>{item.title}</strong>
+                <p className="hint">
+                  {item.due_date ? (
+                    <>
+                      Due <DateOnly value={item.due_date} />
+                    </>
+                  ) : (
+                    <>
+                      No due date | Created <DateTime value={item.created_at} />
+                    </>
+                  )}
+                  {item.recurrence && (
+                    <> | {recurrenceLabel(item.recurrence)}</>
+                  )}
+                </p>
+              </div>
+              {due && (
+                <button
+                  className="secondary"
+                  aria-label={`Complete ${item.title}`}
+                  disabled={completing !== null}
+                  onClick={() => void complete(item)}
+                >
+                  {completing === item.id ? "Completing..." : "Complete"}
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </>
+    );
+  }
+
   return (
     <section className="card">
       <h2>Tasks</h2>
+      <div role="status" aria-live="polite">
+        {notice && <p className="message">{notice}</p>}
+      </div>
       {loadError ? (
         <button
           onClick={() => {
             clearError();
-            setAttempt((n) => n + 1);
+            refresh();
           }}
         >
           Retry loading tasks
         </button>
-      ) : tasks === null ? (
+      ) : lists === null ? (
         <p role="status">Loading tasks...</p>
       ) : (
         <>
-          <form className="task-form" onSubmit={(event) => void add(event)}>
-            <div>
-              <label htmlFor="task-title">What needs doing?</label>
-              <input
-                id="task-title"
-                value={title}
-                maxLength={500}
-                required
-                onChange={(event) => setTitle(event.target.value)}
-                placeholder="Add a task"
-              />
-            </div>
-            <button disabled={busy || !title.trim()}>
-              {busy ? "Adding..." : "Add task"}
-            </button>
-          </form>
-          <h3>
-            To do{" "}
-            <span className="count">
-              {tasks.filter((task) => !task.completed_at).length}
-            </span>
-          </h3>
-          {tasks.every((task) => task.completed_at) && (
-            <p className="hint">Nothing to do yet. Add a task above.</p>
+          {timezone ? (
+            <form
+              className="task-form"
+              onSubmit={(event) => void showPreview(event)}
+            >
+              <div>
+                <label htmlFor="task-text">What needs doing?</label>
+                <input
+                  id="task-text"
+                  value={text}
+                  maxLength={500}
+                  required
+                  readOnly={busy !== null}
+                  aria-describedby="task-text-hint"
+                  onChange={(event) => {
+                    setText(event.target.value);
+                    discardPreview();
+                  }}
+                  placeholder="Water the plants every 3 days"
+                />
+              </div>
+              <button disabled={busy !== null || !text.trim()}>
+                {busy === "preview" ? "Checking..." : "Preview"}
+              </button>
+            </form>
+          ) : (
+            <p className="hint">
+              Confirm your timezone above to add tasks with due dates.
+            </p>
           )}
-          <ul className="task-list" aria-label="To do">
-            {tasks
-              .filter((task) => !task.completed_at)
-              .map((task) => (
-                <li key={task.id}>
-                  <div>
-                    <strong>{task.title}</strong>
-                    <p className="hint">
-                      Created <DateTime value={task.created_at} />
-                    </p>
-                  </div>
-                  <button
-                    className="secondary"
-                    aria-label={`Complete ${task.title}`}
-                    disabled={completing !== null}
-                    onClick={() => void complete(task)}
-                  >
-                    {completing === task.id ? "Completing..." : "Complete"}
-                  </button>
-                </li>
-              ))}
-          </ul>
-          <h3>Completed</h3>
-          {tasks.every((task) => !task.completed_at) && (
-            <p className="hint">Completed tasks will stay here.</p>
+          {timezone && (
+            <p className="hint" id="task-text-hint">
+              Add a date such as "tomorrow" or "2027-03-14", and "every 3 days"
+              or "every! 2 weeks" (counted from completion) to repeat.
+            </p>
           )}
-          <ul className="task-list completed" aria-label="Completed">
-            {tasks
-              .filter((task) => task.completed_at)
-              .map((task) => (
-                <li key={task.id}>
-                  <div>
-                    <strong>{task.title}</strong>
-                    <p className="hint">
-                      Created <DateTime value={task.created_at} /> | Completed{" "}
-                      <DateTime value={task.completed_at!} />
-                    </p>
-                  </div>
-                </li>
-              ))}
+          {preview && (
+            <section className="preview" aria-label="Task preview">
+              <h3>Check before adding</h3>
+              <dl>
+                <dt>Title</dt>
+                <dd>{preview.title}</dd>
+                <dt>Due</dt>
+                <dd>
+                  <DateOnly value={preview.due_date} />
+                </dd>
+                <dt>Repeats</dt>
+                <dd>
+                  {preview.recurrence
+                    ? recurrenceLabel(preview.recurrence)
+                    : "Does not repeat"}
+                </dd>
+              </dl>
+              {preview.warnings.includes("due_date_defaulted_to_today") && (
+                <p className="message warning">
+                  No date was given, so this task is due today.
+                </p>
+              )}
+              {preview.recurrence && (
+                <>
+                  <h4 id="preview-dates">Upcoming dates</h4>
+                  <ol aria-labelledby="preview-dates">
+                    {preview.dates.map((date) => (
+                      <li key={date.date}>
+                        <DateOnly value={date.date} />
+                        {date.conditional && (
+                          <span className="conditional">
+                            {" "}
+                            (after the previous one is completed)
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                </>
+              )}
+              <div className="actions">
+                <button disabled={busy !== null} onClick={() => void confirm()}>
+                  {busy === "confirm" ? "Adding..." : "Confirm task"}
+                </button>
+                <button
+                  className="secondary"
+                  disabled={busy !== null}
+                  onClick={discardPreview}
+                >
+                  Cancel
+                </button>
+              </div>
+            </section>
+          )}
+          {pending("Overdue", lists.overdue, "Nothing overdue.")}
+          {pending("Today", lists.today, "Nothing due today.")}
+          {pending("Upcoming", lists.upcoming, "Nothing scheduled ahead.")}
+          {lists.undated.length > 0 && pending("Undated", lists.undated, "")}
+          <h3>History</h3>
+          {lists.history.length === 0 && (
+            <p className="hint">Finished and missed tasks will stay here.</p>
+          )}
+          <ul className="task-list history" aria-label="History">
+            {lists.history.map((item) => (
+              <li key={item.id} className={item.status}>
+                <div>
+                  <strong>{item.title}</strong>
+                  <p className="hint">
+                    <span className={`badge ${item.status}`}>
+                      {statusLabels[item.status]}
+                    </span>
+                    {item.due_date && (
+                      <>
+                        {" "}
+                        | Due <DateOnly value={item.due_date} />
+                      </>
+                    )}
+                    {item.completed_at ? (
+                      <>
+                        {" "}
+                        | Completed <DateTime value={item.completed_at} />
+                      </>
+                    ) : (
+                      item.closed_at && (
+                        <>
+                          {" "}
+                          | Closed <DateTime value={item.closed_at} />
+                        </>
+                      )
+                    )}
+                    {item.recurrence && (
+                      <> | {recurrenceLabel(item.recurrence)}</>
+                    )}
+                  </p>
+                </div>
+              </li>
+            ))}
           </ul>
         </>
       )}
@@ -478,8 +740,31 @@ function TaskList({
   );
 }
 
+const statusLabels: Record<Occurrence["status"], string> = {
+  pending: "Pending",
+  completed: "Completed",
+  not_done: "Not done",
+  cancelled: "Cancelled",
+};
+
 function DateTime({ value }: { value: string }) {
   return <time dateTime={value}>{new Date(value).toLocaleString()}</time>;
+}
+
+// Due dates are calendar dates; format them in UTC so they never shift.
+function DateOnly({ value }: { value: string }) {
+  const [year, month, day] = value.split("-").map(Number);
+  const label = new Date(Date.UTC(year, month - 1, day)).toLocaleDateString(
+    undefined,
+    {
+      timeZone: "UTC",
+      weekday: "short",
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+    },
+  );
+  return <time dateTime={value}>{label}</time>;
 }
 
 function Profile({
@@ -494,21 +779,26 @@ function Profile({
   clearError: () => void;
 }) {
   const [name, setName] = useState(me.user.display_name);
+  const [zone, setZone] = useState(me.user.timezone ?? browserTimezone());
   const [busy, setBusy] = useState(false);
-  const [saved, setSaved] = useState(false);
-  async function save(event: FormEvent) {
+  const [saved, setSaved] = useState("");
+  async function save(
+    event: FormEvent,
+    body: { display_name?: string; timezone?: string },
+    message: string,
+  ) {
     event.preventDefault();
     clearError();
-    setSaved(false);
+    setSaved("");
     setBusy(true);
     try {
       const user = await request<User>("/api/v1/me", {
         method: "PATCH",
         csrf: me.csrf_token,
-        body: { display_name: name },
+        body,
       });
       onUser(user);
-      setSaved(true);
+      setSaved(message);
     } catch (error) {
       onError(error);
     } finally {
@@ -518,14 +808,18 @@ function Profile({
   return (
     <section className="card narrow">
       <h2>Your profile</h2>
-      <form onSubmit={(event) => void save(event)}>
+      <form
+        onSubmit={(event) =>
+          void save(event, { display_name: name }, "Profile saved.")
+        }
+      >
         <label htmlFor="display-name">Display name</label>
         <input
           id="display-name"
           value={name}
           onChange={(event) => {
             setName(event.target.value);
-            setSaved(false);
+            setSaved("");
           }}
           maxLength={100}
           required
@@ -539,8 +833,37 @@ function Profile({
         <button disabled={busy || !name.trim()}>
           {busy ? "Saving..." : "Save profile"}
         </button>
-        {saved && <p role="status">Profile saved.</p>}
       </form>
+      <form
+        className="profile-section"
+        onSubmit={(event) =>
+          void save(event, { timezone: zone.trim() }, "Timezone saved.")
+        }
+      >
+        <label htmlFor="timezone">Timezone</label>
+        <input
+          id="timezone"
+          value={zone}
+          aria-describedby="timezone-hint"
+          onChange={(event) => {
+            setZone(event.target.value);
+            setSaved("");
+          }}
+          maxLength={100}
+          required
+        />
+        <p className="hint" id="timezone-hint">
+          {me.user.timezone
+            ? `Due dates follow ${me.user.timezone}.`
+            : "Not confirmed yet."}{" "}
+          Use an IANA name such as Europe/Istanbul. Your browser reports{" "}
+          {browserTimezone()}.
+        </p>
+        <button disabled={busy || !zone.trim()}>
+          {busy ? "Saving..." : "Save timezone"}
+        </button>
+      </form>
+      {saved && <p role="status">{saved}</p>}
     </section>
   );
 }

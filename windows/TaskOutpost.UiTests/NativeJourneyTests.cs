@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using FlaUI.Core;
 using FlaUI.Core.AutomationElements;
@@ -44,10 +45,13 @@ public sealed class NativeJourneyTests
         button!.Patterns.Invoke.Pattern.Invoke();
     }
 
+    private static bool HasText(AutomationElement parent, string text) =>
+        parent.FindAllDescendants().Any(element => element.Properties.Name.ValueOrDefault?.Contains(text, StringComparison.Ordinal) == true);
+
     private static void Tab(Window window, string id) => Find(window, id).Patterns.SelectionItem.Pattern.Select();
 
     [Fact]
-    public async Task RealApiApprovalTasksHistoryRestartProfileAdminAndLogout()
+    public async Task RealApiApprovalTimezoneRecurringTaskHistoryRestartProfileAdminAndLogout()
     {
         using var automation = new UIA3Automation();
         var executable = Required("TASKOUTPOST_TEST_APP");
@@ -73,10 +77,22 @@ public sealed class NativeJourneyTests
             using var approved = await http.SendAsync(approval);
             Assert.Equal(HttpStatusCode.NoContent, approved.StatusCode);
             Wait(() => Find(window, "Identity").Name.Contains("Admin User", StringComparison.Ordinal), "App did not redeem approved sign-in");
-            Find(window, "TaskTitle").AsTextBox().Text = "Windows journey task";
-            Invoke(window, "AddTask");
-            InvokeName(window, "Complete Windows journey task");
-            Wait(() => Find(window, "CompletedTasks").FindFirstDescendant(cf => cf.ByName("Windows journey task")) is not null, "Completed history did not appear");
+            var today = DateOnly.ParseExact(Required("TASKOUTPOST_TEST_TODAY"), "yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var next = today.AddDays(2).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            Wait(() => !string.IsNullOrEmpty(Find(window, "TimezoneInput").AsTextBox().Text), "Device timezone was not proposed");
+            Invoke(window, "ConfirmTimezone");
+            Find(window, "TaskText").AsTextBox().Text = "Water plants every! 2 days";
+            Invoke(window, "PreviewTask");
+            Wait(() => Find(window, "PreviewTitle").Name == "Title: Water plants", "Preview title was not shown");
+            Assert.StartsWith($"Due: {today:yyyy-MM-dd}", Find(window, "PreviewDue").Name, StringComparison.Ordinal);
+            Assert.Equal("Every! 2 days (after completion)", Find(window, "PreviewRecurrence").Name);
+            Invoke(window, "ConfirmTask");
+            Wait(() => HasText(Find(window, "TodayList"), "Water plants"), "Confirmed task did not appear in Today");
+            InvokeName(window, "Complete Water plants");
+            Wait(() => HasText(Find(window, "Message"), $"Next: {next}"), "Next due date feedback was not shown");
+            Wait(() => HasText(Find(window, "HistoryList"), "Water plants") && HasText(Find(window, "HistoryList"), "Completed: "),
+                "Completed occurrence did not appear in History");
+            Wait(() => HasText(Find(window, "UpcomingList"), $"Due: {next}"), "Next occurrence did not appear in Upcoming");
             Tab(window, "ProfileTab");
             Find(window, "DisplayName").AsTextBox().Text = "Windows Admin";
             Invoke(window, "SaveProfile");
@@ -87,7 +103,7 @@ public sealed class NativeJourneyTests
             window = application.GetMainWindow(automation, TimeSpan.FromSeconds(30));
             Assert.NotNull(window);
             Wait(() => Find(window, "Identity").Name.Contains("Windows Admin", StringComparison.Ordinal), "Stored credential did not restore sign-in");
-            Wait(() => Find(window, "CompletedTasks").FindFirstDescendant(cf => cf.ByName("Windows journey task")) is not null, "History did not survive app restart");
+            Wait(() => HasText(Find(window, "HistoryList"), "Water plants"), "History did not survive app restart");
             Tab(window, "UsersTab");
             InvokeName(window, "Approve Member User");
             InvokeName(window, "Disable Member User");

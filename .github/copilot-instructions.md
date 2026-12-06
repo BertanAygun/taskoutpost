@@ -8,8 +8,9 @@ families. Read `README.md`, `docs/development-plan.md`, and
 and relevant ADRs; record significant decisions in `docs/adr/adr_<number>.md`
 with decision, development choices, reasons, and verification. Update the index
 in the same change and preserve superseded decisions as history.
-The repository implements the first Rust/web version and separate initial native
-clients. Do not describe scheduling or other planned features as implemented.
+The repository implements the first Rust/web version, separate initial native
+clients, and the ADR 13 scheduling slice. Do not describe planned features such
+as labels, schedule edits, API keys, or MCP as implemented.
 
 The chosen architecture is a Rust server using Axum, Tokio, SQLx, and SQLite;
 a React/TypeScript web frontend built with Vite; and a versioned JSON API.
@@ -28,13 +29,11 @@ The initial deployment supports one app replica and one family.
 
 ## Domain invariants
 
-The v0.1 scope is defined by ADR 7: private tasks with title, UTC creation time,
-and nullable UTC completion time. Completion is idempotent and preserves its first
-timestamp. Do not add due dates, schedules, labels, parsing, or recurrence unless
-the current task explicitly introduces them.
-
-The following apply when future scheduling is implemented, not to the minimal
-v0.1 task model:
+ADR 7 defined v0.1 private tasks; ADR 13 replaced them with definitions, schedule
+revisions, and dated occurrences supporting one-off, `every`, and `every!` tasks.
+Completion is idempotent and preserves its first timestamp. The rest of
+`docs/data-api-design.md` and ADRs 10-11 (labels, edits, archival, API keys, MCP)
+is planned, not a reason to expand unrelated changes. These invariants apply:
 
 - Keep task definitions separate from dated task occurrences. Never implement
   recurrence by repeatedly changing one task row's due date.
@@ -43,8 +42,10 @@ v0.1 task model:
 - Store completion instants in UTC and date-only due dates as calendar dates.
   Use the user's IANA timezone to determine today; never use the server's local
   timezone or add 24-hour durations to implement calendar-day recurrence.
-- Initial recurrence is fixed to a confirmed start date, not completion time.
-  Generate every missed scheduled date without duplicates.
+- Distinguish fixed `every` from completion-relative `every!`. Fixed schedules
+  retain each missed date but close pending predecessors as Not done when a
+  successor activates. Completion-relative schedules keep overdue work pending
+  and generate exactly one successor from the actual completion date.
 - Make generation transactional and idempotent with a database uniqueness
   constraint. Persist progress and process large catch-up ranges in bounded
   batches without silently dropping overdue work.
@@ -78,6 +79,10 @@ v0.1 task model:
   handling and revocation before changing native authentication. ADR 8 defines
   verifier-bound browser approval and separate native bearer sessions; preserve
   cookie/bearer separation and platform-protected credential storage.
+- Proposed MCP integration keys are distinct from web/native sessions and
+  provider tokens. Keep them owner-scoped, hashed at rest, shown only at
+  provisioning/rotation, and revocable. Key management requires a web session;
+  MCP keys must not grant admin/profile access or authenticate REST requests.
 - Keep secrets out of source control. Use parameterized SQL, validate input,
   escape rendered content, and keep production CORS closed by default.
 
@@ -97,6 +102,25 @@ v0.1 task model:
 - Keep the web UI accessible, keyboard-usable, responsive, and usable on Android
   browsers. Provide loading, empty, validation-error, and retry states.
 - Reuse existing patterns and dependencies. Keep changes scoped to the task.
+
+## Agent workflow
+
+Implementation work follows ADR 12 and the agent roles in
+`docs/development-flow.md`. When a user asks for a change, or points to a GitHub
+issue:
+
+- **`thinker`** (`.github/agents/thinker.agent.md`) clarifies the request. It
+  asks questions unless running in autopilot, reads the related ADRs, creates or
+  updates an ADR when needed, and makes sure the guidelines are complete. It
+  then invokes `developer`.
+- **`developer`** implements the ADR, writes and runs the tests, commits, and
+  invokes `reviewer`. It fixes or rebuts findings and re-invokes `reviewer`
+  until the reviewer approves. Bounded escalation rules apply.
+- **`reviewer`** is read-only. It checks the commit range or PR against the
+  ADRs, these instructions, and `docs/code-patterns.md`.
+
+Write and review code according to `docs/code-patterns.md`, and cite its rule
+IDs in review findings. Do not skip the review step for behavior changes.
 
 ## Validation and documentation
 

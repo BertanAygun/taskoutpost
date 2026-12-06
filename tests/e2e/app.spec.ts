@@ -1,8 +1,60 @@
-import { expect, test, type BrowserContext, type Page } from "@playwright/test";
-import { createHash, randomBytes } from "node:crypto";
+import {
+  expect,
+  test,
+  type APIRequestContext,
+  type BrowserContext,
+  type Page,
+} from "@playwright/test";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 const bootstrapSecret = "local-e2e-bootstrap-secret-at-least-32-bytes";
+const appUrl = "http://127.0.0.1:4310";
+const timezone = "Europe/Istanbul";
+const fixedNow = "2027-03-10T12:00:00Z";
 let adminStorage: Awaited<ReturnType<BrowserContext["storageState"]>>;
+
+test.use({ timezoneId: timezone, locale: "en-US" });
+
+async function setClock(request: APIRequestContext, now: string | null) {
+  const response = await request.post(`${appUrl}/test/clock`, {
+    data: { now },
+  });
+  expect(response.status()).toBe(204);
+}
+
+async function confirmTimezone(page: Page) {
+  const prompt = page.getByRole("region", { name: "Confirm your timezone" });
+  await expect(prompt).toContainText(timezone);
+  await expect(page.getByLabel("What needs doing?")).toHaveCount(0);
+  await prompt
+    .getByRole("button", { name: `Use ${timezone}`, exact: true })
+    .click();
+  await expect(prompt).toHaveCount(0);
+}
+
+async function previewTask(page: Page, text: string) {
+  await page.getByLabel("What needs doing?").fill(text);
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  const preview = page.getByRole("region", { name: "Task preview" });
+  await expect(preview).toBeVisible();
+  return preview;
+}
+
+async function addTask(page: Page, text: string) {
+  const preview = await previewTask(page, text);
+  await preview
+    .getByRole("button", { name: "Confirm task", exact: true })
+    .click();
+  await expect(preview).toHaveCount(0);
+  await expect(page.getByLabel("What needs doing?")).toHaveValue("");
+}
+
+function taskItem(page: Page, section: string, title: string) {
+  return page
+    .getByRole("list", { name: section, exact: true })
+    .getByRole("listitem")
+    .filter({ has: page.getByText(title, { exact: true }) });
+}
 
 async function signIn(page: Page, identity: string, bootstrap = false) {
   await page.goto("/");
@@ -21,7 +73,11 @@ async function signIn(page: Page, identity: string, bootstrap = false) {
 }
 
 test.describe
-  .serial("First-version journeys against the real Rust server and signed OIDC fixture", () => {
+  .serial("Journeys against the real Rust server and signed OIDC fixture", () => {
+  test.beforeEach(async ({ request }) => {
+    await setClock(request, fixedNow);
+  });
+
   test("bootstrap, task history, profile, and logout survive a real sign-in", async ({
     page,
   }) => {
@@ -35,39 +91,117 @@ test.describe
     await expect(
       page.getByRole("heading", { name: "Tasks", exact: true }),
     ).toBeVisible();
-    await page.getByLabel("What needs doing?").fill("Take the bins out");
-    await page.getByRole("button", { name: "Add task", exact: true }).click();
-    const task = page
-      .getByRole("list", { name: "To do", exact: true })
-      .getByRole("listitem")
-      .filter({ hasText: "Take the bins out" });
-    await expect(task.locator("time")).toHaveAttribute("datetime", /Z$/);
-    const created = await task.locator("time").getAttribute("datetime");
+    await confirmTimezone(page);
+
+    let preview = await previewTask(page, "Take the bins out");
+    await expect(preview).toContainText("Take the bins out");
+    await expect(preview).toContainText("Does not repeat");
+    await expect(preview).toContainText("No date was given");
+    await expect(preview.locator("time")).toHaveAttribute(
+      "datetime",
+      "2027-03-10",
+    );
+    await page.getByLabel("What needs doing?").fill("Take the bins out!");
+    await expect(preview).toHaveCount(0);
+    preview = await previewTask(page, "Take the bins out");
+    await preview.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(preview).toHaveCount(0);
+    await expect(taskItem(page, "Today", "Take the bins out")).toHaveCount(0);
+
+    // A failed confirmation keeps the preview and retries with the same key.
+    const keys: string[] = [];
+    await page.route("**/api/v1/task-definitions", async (route) => {
+      keys.push((await route.request().headerValue("idempotency-key")) ?? "");
+      if (keys.length === 1) await route.abort();
+      else await route.continue();
+    });
+    preview = await previewTask(page, "Take the bins out");
+    await preview
+      .getByRole("button", { name: "Confirm task", exact: true })
+      .click();
+    await expect(page.getByRole("alert")).toBeVisible();
+    await preview
+      .getByRole("button", { name: "Confirm task", exact: true })
+      .click();
+    await expect(preview).toHaveCount(0);
+    await page.unroute("**/api/v1/task-definitions");
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(keys[1]).toBe(keys[0]);
+
+    const task = taskItem(page, "Today", "Take the bins out");
+    await expect(task).toHaveCount(1);
+    await expect(task.locator("time")).toHaveAttribute(
+      "datetime",
+      "2027-03-10",
+    );
     await task
       .getByRole("button", { name: "Complete Take the bins out", exact: true })
       .click();
-    const completed = page
-      .getByRole("list", { name: "Completed", exact: true })
-      .getByRole("listitem")
-      .filter({ hasText: "Take the bins out" });
-    await expect(completed.locator("time")).toHaveCount(2);
-    await expect(completed.locator("time").first()).toHaveAttribute(
-      "datetime",
-      created!,
+    await expect(page.getByRole("status").first()).toContainText(
+      "Completed Take the bins out.",
     );
-    const completion = await completed
-      .locator("time")
-      .last()
-      .getAttribute("datetime");
+    await expect(page.getByText(/Next:/)).toHaveCount(0);
+    await expect(task).toHaveCount(0);
+    const completed = taskItem(page, "History", "Take the bins out");
+    await expect(completed).toContainText("Completed");
+    await expect(completed.locator("time").last()).toHaveAttribute(
+      "datetime",
+      /^2027-03-10T12:00:00(\.000)?Z$/,
+    );
     await page.reload();
     await expect(completed.locator("time").last()).toHaveAttribute(
       "datetime",
-      completion!,
+      /^2027-03-10T12:00:00(\.000)?Z$/,
     );
+
+    preview = await previewTask(page, "Call the bank tomorrow");
+    await expect(preview.locator("time")).toHaveAttribute(
+      "datetime",
+      "2027-03-11",
+    );
+    await page.evaluate(async () => {
+      const me: { csrf_token: string } = await (
+        await fetch("/api/v1/me")
+      ).json();
+      await fetch("/api/v1/me", {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": me.csrf_token,
+        },
+        body: JSON.stringify({ timezone: "UTC" }),
+      });
+    });
+    await preview
+      .getByRole("button", { name: "Confirm task", exact: true })
+      .click();
+    await expect(page.getByRole("alert")).toContainText(
+      "Preview the task again",
+    );
+    await expect(preview).toHaveCount(0);
+    await expect(taskItem(page, "Upcoming", "Call the bank")).toHaveCount(0);
+
     await page.getByRole("button", { name: "Profile", exact: true }).click();
     await expect(page.getByLabel("Email", { exact: true })).toHaveValue(
       "admin@example.test",
     );
+    await page.getByLabel("Timezone", { exact: true }).fill("Mars/Olympus");
+    await page
+      .getByRole("button", { name: "Save timezone", exact: true })
+      .click();
+    await expect(page.getByRole("alert")).toContainText("IANA timezone");
+    await page.getByLabel("Timezone", { exact: true }).fill(timezone);
+    await page
+      .getByRole("button", { name: "Save timezone", exact: true })
+      .click();
+    await expect(page.getByRole("status")).toContainText("Timezone saved");
+    await page.reload();
+    await page.getByRole("button", { name: "Profile", exact: true }).click();
+    await expect(page.getByLabel("Timezone", { exact: true })).toHaveValue(
+      timezone,
+    );
+    await expect(page.getByText(`Due dates follow ${timezone}.`)).toBeVisible();
     await page.getByLabel("Display name", { exact: true }).fill("Family Admin");
     await page
       .getByRole("button", { name: "Save profile", exact: true })
@@ -77,7 +211,9 @@ test.describe
     await expect(
       page.getByRole("button", { name: "Sign in with Test OIDC" }),
     ).toBeVisible();
-    expect((await page.request.get("/api/v1/tasks")).status()).toBe(401);
+    expect(
+      (await page.request.get("/api/v1/occurrences?view=today")).status(),
+    ).toBe(401);
     await signIn(page, "admin");
     await expect(
       page.getByText("Signed in as Family Admin", { exact: true }),
@@ -116,14 +252,10 @@ test.describe
       await expect(
         memberPage.getByRole("button", { name: "Users", exact: true }),
       ).toHaveCount(0);
-      await memberPage
-        .getByLabel("What needs doing?")
-        .fill("Member private task");
-      await memberPage
-        .getByRole("button", { name: "Add task", exact: true })
-        .click();
+      await confirmTimezone(memberPage);
+      await addTask(memberPage, "Member private task");
       await expect(
-        memberPage.getByText("Member private task", { exact: true }),
+        taskItem(memberPage, "Today", "Member private task"),
       ).toBeVisible();
       expect((await member.request.get("/api/v1/users")).status()).toBe(403);
       await adminPage
@@ -145,7 +277,7 @@ test.describe
         .getByLabel("What needs doing?")
         .fill("No longer allowed");
       await memberPage
-        .getByRole("button", { name: "Add task", exact: true })
+        .getByRole("button", { name: "Preview", exact: true })
         .click();
       await expect(
         memberPage.getByRole("button", { name: "Sign in with Test OIDC" }),
@@ -161,6 +293,117 @@ test.describe
     } finally {
       await admin.close();
       await member.close();
+    }
+  });
+
+  test("a fixed schedule closes a missed day as Not done and adds the next one", async ({
+    browser,
+    request,
+  }) => {
+    const context = await browser.newContext({ storageState: adminStorage });
+    try {
+      const page = await context.newPage();
+      await page.goto("/");
+      const preview = await previewTask(page, "Water the plants every 3 days");
+      await expect(preview).toContainText("Every 3 days");
+      const dates = preview.getByRole("list", { name: "Upcoming dates" });
+      await expect(dates.locator("time")).toHaveCount(5);
+      await expect(dates.locator("time").nth(1)).toHaveAttribute(
+        "datetime",
+        "2027-03-13",
+      );
+      await expect(dates).not.toContainText("after the previous one");
+      await preview
+        .getByRole("button", { name: "Confirm task", exact: true })
+        .click();
+      const today = taskItem(page, "Today", "Water the plants");
+      await expect(today).toContainText("Every 3 days");
+      await expect(today.locator("time")).toHaveAttribute(
+        "datetime",
+        "2027-03-10",
+      );
+      await expect(taskItem(page, "Upcoming", "Water the plants")).toHaveCount(
+        0,
+      );
+
+      await setClock(request, "2027-03-13T12:00:00Z");
+      await page.reload();
+      const missed = taskItem(page, "History", "Water the plants");
+      await expect(missed).toHaveCount(1);
+      await expect(missed).toContainText("Not done");
+      await expect(missed).not.toContainText("Completed");
+      await expect(missed.locator("time").first()).toHaveAttribute(
+        "datetime",
+        "2027-03-10",
+      );
+      await expect(today).toHaveCount(1);
+      await expect(today.locator("time")).toHaveAttribute(
+        "datetime",
+        "2027-03-13",
+      );
+      await expect(
+        today.getByRole("button", {
+          name: "Complete Water the plants",
+          exact: true,
+        }),
+      ).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("a completion-based schedule stays Overdue until completed, then shows the next date", async ({
+    browser,
+    request,
+  }) => {
+    const context = await browser.newContext({ storageState: adminStorage });
+    try {
+      const page = await context.newPage();
+      await page.goto("/");
+      const preview = await previewTask(page, "Stretch every! 2 days");
+      await expect(preview).toContainText("Every! 2 days (after completion)");
+      const dates = preview.getByRole("list", { name: "Upcoming dates" });
+      await expect(dates.getByRole("listitem").first()).not.toContainText(
+        "after the previous one",
+      );
+      await expect(dates.getByRole("listitem").nth(1)).toContainText(
+        "after the previous one is completed",
+      );
+      await preview
+        .getByRole("button", { name: "Confirm task", exact: true })
+        .click();
+      await expect(taskItem(page, "Today", "Stretch")).toBeVisible();
+
+      await setClock(request, "2027-03-12T12:00:00Z");
+      await page.reload();
+      const overdue = taskItem(page, "Overdue", "Stretch");
+      await expect(overdue.locator("time")).toHaveAttribute(
+        "datetime",
+        "2027-03-10",
+      );
+      await expect(taskItem(page, "Today", "Stretch")).toHaveCount(0);
+      await expect(taskItem(page, "History", "Stretch")).toHaveCount(0);
+      await overdue
+        .getByRole("button", { name: "Complete Stretch", exact: true })
+        .click();
+      const status = page.getByRole("status").first();
+      await expect(status).toContainText("Completed Stretch. Next:");
+      await expect(status.locator("time")).toHaveAttribute(
+        "datetime",
+        "2027-03-14",
+      );
+      await expect(overdue).toHaveCount(0);
+      const next = taskItem(page, "Upcoming", "Stretch");
+      await expect(next.locator("time")).toHaveAttribute(
+        "datetime",
+        "2027-03-14",
+      );
+      await expect(next.getByRole("button")).toHaveCount(0);
+      await expect(taskItem(page, "History", "Stretch")).toContainText(
+        "Completed",
+      );
+    } finally {
+      await context.close();
     }
   });
 
@@ -215,7 +458,18 @@ test.describe
       const title = '<img src=x onerror="alert(1)"> is just task text';
       await page.getByLabel("What needs doing?").fill(title);
       await page.getByLabel("What needs doing?").press("Enter");
-      await expect(page.getByText(title, { exact: true })).toBeVisible();
+      const preview = page.getByRole("region", { name: "Task preview" });
+      await expect(preview.getByText(title, { exact: true })).toBeVisible();
+      await expect(page.locator("main img")).toHaveCount(0);
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= window.innerWidth,
+        ),
+      ).toBe(true);
+      await preview
+        .getByRole("button", { name: "Confirm task", exact: true })
+        .click();
+      await expect(taskItem(page, "Today", title)).toBeVisible();
       await expect(page.locator("main img")).toHaveCount(0);
       expect(
         await page.evaluate(
@@ -290,15 +544,25 @@ test.describe
         ).status(),
       ).toBe(401);
       const headers = { Authorization: `Bearer ${credential.token}` };
-      const task = await native.post("/api/v1/tasks", {
-        headers,
-        data: { title: "Native browser-approved task" },
+      const definition = {
+        title: "Native browser-approved task",
+        due_date: "2027-03-10",
+        timezone,
+        recurrence: null,
+      };
+      const key = randomUUID();
+      const task = await native.post("/api/v1/task-definitions", {
+        headers: { ...headers, "Idempotency-Key": key },
+        data: definition,
       });
       expect(task.status()).toBe(201);
-      const created: { id: string } = await task.json();
+      const created: { occurrence: { id: string } } = await task.json();
       expect(
         (
-          await native.post(`/api/v1/tasks/${created.id}/complete`, { headers })
+          await native.post(
+            `/api/v1/occurrences/${created.occurrence.id}/complete`,
+            { headers },
+          )
         ).status(),
       ).toBe(200);
       expect((await native.post("/auth/logout", { headers })).status()).toBe(

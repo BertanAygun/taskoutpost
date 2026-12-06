@@ -1,9 +1,10 @@
 # Android and Windows apps
 
-The initial apps support the same online workflows as the web UI: sign-in,
-private tasks, completion history, display-name edits, provider-managed email,
-and admin approval/roles/disablement. No due dates, notifications, offline sync,
-or background service is implemented.
+The apps support the same online workflows as the web UI: sign-in, timezone
+confirmation (proposing the device zone), previewed task entry with due dates and
+`every`/`every!` recurrence, Overdue/Today/Upcoming/History views, display-name
+edits, provider-managed email, and admin approval/roles/disablement. No
+notifications, offline sync, or background service is implemented.
 
 ## Install and connect
 

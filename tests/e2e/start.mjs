@@ -59,7 +59,7 @@ try {
         "--manifest-path",
         path.join(root, "server", "Cargo.toml"),
         "--features",
-        "bundled-ui",
+        "bundled-ui,test-clock",
         ...(profile === "release" ? ["--release"] : []),
       ],
       { stdio: "inherit" },

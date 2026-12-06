@@ -7,7 +7,11 @@
     <Grid RowDefinitions="Auto,Auto,Auto,*" Padding="16" RowSpacing="12">
         <TextBlock Text="Task Outpost" Style="{StaticResource TitleTextBlockStyle}" />
         <ProgressBar x:Name="Progress" Grid.Row="1" IsIndeterminate="True" Visibility="Collapsed" />
-        <InfoBar x:Name="Message" Grid.Row="2" IsOpen="False" IsClosable="True" AutomationProperties.AutomationId="Message" />
+        <InfoBar x:Name="Message" Grid.Row="2" IsOpen="False" IsClosable="True" AutomationProperties.AutomationId="Message">
+            <InfoBar.ActionButton>
+                <Button x:Name="RetryButton" Content="Retry" Click="RefreshClick" AutomationProperties.AutomationId="Retry" />
+            </InfoBar.ActionButton>
+        </InfoBar>
         <ScrollViewer Grid.Row="3" x:Name="LoginPanel" HorizontalScrollBarVisibility="Disabled">
             <StackPanel Spacing="12" MaxWidth="600" HorizontalAlignment="Left">
                 <TextBlock Text="Your tasks. One quiet place." Style="{StaticResource SubtitleTextBlockStyle}" />
@@ -45,39 +49,126 @@
                     <Grid>
                         <StackPanel x:Name="TasksPanel" Spacing="12">
                             <TextBlock Text="Tasks" Style="{StaticResource SubtitleTextBlockStyle}" />
-                            <TextBox x:Name="TitleBox" Header="What needs doing?" MaxLength="500" AutomationProperties.AutomationId="TaskTitle" />
-                            <Button Content="Add task" Click="AddClick" AutomationProperties.AutomationId="AddTask" />
-                            <TextBlock Text="To do" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                            <TextBlock x:Name="EmptyTasks" Text="Nothing to do yet." />
-                            <ListView x:Name="PendingTasks" SelectionMode="None" AutomationProperties.Name="To do" AutomationProperties.AutomationId="PendingTasks">
-                                <ListView.ItemTemplate>
-                                    <DataTemplate x:DataType="core:TaskItem">
-                                        <Border BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Padding="12" Margin="0,0,0,8">
-                                            <StackPanel Spacing="6">
-                                                <TextBlock Text="{Binding Title}" TextWrapping="Wrap" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                                <TextBlock Text="{Binding CreatedLabel}" TextWrapping="Wrap" />
-                                                <Button Content="{Binding CompleteLabel}" Tag="{Binding}" Click="CompleteClick"
-                                                        AutomationProperties.Name="{Binding CompleteLabel}" />
-                                            </StackPanel>
-                                        </Border>
-                                    </DataTemplate>
-                                </ListView.ItemTemplate>
-                            </ListView>
-                            <TextBlock Text="Completed" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                            <TextBlock x:Name="EmptyHistory" Text="Completed tasks will appear here." />
-                            <ListView x:Name="CompletedTasks" SelectionMode="None" AutomationProperties.Name="Completed" AutomationProperties.AutomationId="CompletedTasks">
-                                <ListView.ItemTemplate>
-                                    <DataTemplate x:DataType="core:TaskItem">
-                                        <Border BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Padding="12" Margin="0,0,0,8">
-                                            <StackPanel Spacing="6">
-                                                <TextBlock Text="{Binding Title}" TextWrapping="Wrap" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                                <TextBlock Text="{Binding CreatedLabel}" TextWrapping="Wrap" />
-                                                <TextBlock Text="{Binding CompletedLabel}" TextWrapping="Wrap" />
-                                            </StackPanel>
-                                        </Border>
-                                    </DataTemplate>
-                                </ListView.ItemTemplate>
-                            </ListView>
+                            <StackPanel x:Name="TimezonePanel" Spacing="8" Visibility="Collapsed">
+                                <TextBlock Text="Confirm your timezone. Due dates and Today use it." TextWrapping="Wrap" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <TextBox x:Name="TimezoneBox" Header="Timezone (IANA, for example Europe/Istanbul)" MaxLength="100" AutomationProperties.AutomationId="TimezoneInput" />
+                                <Button Content="Confirm timezone" Click="ConfirmTimezoneClick" AutomationProperties.AutomationId="ConfirmTimezone" />
+                            </StackPanel>
+                            <StackPanel x:Name="EntryPanel" Spacing="8">
+                                <TextBox x:Name="TaskTextBox" Header="What needs doing?" PlaceholderText="Water plants every 3 days" MaxLength="600"
+                                         TextChanged="TaskTextChanged" AutomationProperties.AutomationId="TaskText" />
+                                <TextBlock Text="Add today, tomorrow, a date like 2027-03-14, or every N days/weeks/months/years. Use every! to repeat after completion." TextWrapping="Wrap" />
+                                <Button Content="Preview" Click="PreviewClick" AutomationProperties.AutomationId="PreviewTask" />
+                            </StackPanel>
+                            <Border BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Padding="12" Margin="0,0,0,8"
+                                    x:Name="PreviewPanel" Visibility="Collapsed" AutomationProperties.AutomationId="PreviewPanel" AutomationProperties.Name="Preview">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="Preview" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock x:Name="PreviewTitle" TextWrapping="Wrap" AutomationProperties.AutomationId="PreviewTitle" />
+                                    <TextBlock x:Name="PreviewDue" TextWrapping="Wrap" AutomationProperties.AutomationId="PreviewDue" />
+                                    <TextBlock x:Name="PreviewRecurrence" TextWrapping="Wrap" AutomationProperties.AutomationId="PreviewRecurrence" />
+                                    <TextBlock Text="Upcoming dates" />
+                                    <ItemsControl x:Name="PreviewDates" AutomationProperties.Name="Upcoming dates" AutomationProperties.AutomationId="PreviewDates">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate x:DataType="core:PreviewDate">
+                                                <TextBlock Text="{Binding Label}" />
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button Content="Confirm" Click="ConfirmPreviewClick" Style="{StaticResource AccentButtonStyle}" AutomationProperties.AutomationId="ConfirmTask" />
+                                        <Button Content="Cancel" Click="CancelPreviewClick" AutomationProperties.AutomationId="CancelPreview" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                            <StackPanel x:Name="SectionsPanel" Spacing="12">
+                                <TextBlock Text="Overdue" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="EmptyOverdue" Text="Nothing overdue." />
+                                <ListView x:Name="OverdueList" SelectionMode="None" AutomationProperties.Name="Overdue" AutomationProperties.AutomationId="OverdueList">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="core:Occurrence">
+                                            <Border BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Padding="12" Margin="0,0,0,8">
+                                                <StackPanel Spacing="6">
+                                                    <TextBlock Text="{Binding Title}" TextWrapping="Wrap" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                                    <TextBlock Text="{Binding DueLabel}" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding RecurrenceLabel}" TextWrapping="Wrap" />
+                                                    <Button Content="Complete" Tag="{Binding}" Click="CompleteClick"
+                                                            AutomationProperties.Name="{Binding CompleteLabel}" />
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                                <TextBlock Text="Today" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="EmptyToday" Text="Nothing due today." />
+                                <ListView x:Name="TodayList" SelectionMode="None" AutomationProperties.Name="Today" AutomationProperties.AutomationId="TodayList">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="core:Occurrence">
+                                            <Border BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Padding="12" Margin="0,0,0,8">
+                                                <StackPanel Spacing="6">
+                                                    <TextBlock Text="{Binding Title}" TextWrapping="Wrap" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                                    <TextBlock Text="{Binding DueLabel}" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding RecurrenceLabel}" TextWrapping="Wrap" />
+                                                    <Button Content="Complete" Tag="{Binding}" Click="CompleteClick"
+                                                            AutomationProperties.Name="{Binding CompleteLabel}" />
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                                <TextBlock Text="Upcoming" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="EmptyUpcoming" Text="Nothing upcoming." />
+                                <ListView x:Name="UpcomingList" SelectionMode="None" AutomationProperties.Name="Upcoming" AutomationProperties.AutomationId="UpcomingList">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="core:Occurrence">
+                                            <Border BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Padding="12" Margin="0,0,0,8">
+                                                <StackPanel Spacing="6">
+                                                    <TextBlock Text="{Binding Title}" TextWrapping="Wrap" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                                    <TextBlock Text="{Binding DueLabel}" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding RecurrenceLabel}" TextWrapping="Wrap" />
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                                <StackPanel x:Name="UndatedPanel" Spacing="12" Visibility="Collapsed">
+                                    <TextBlock Text="No due date" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <ListView x:Name="UndatedList" SelectionMode="None" AutomationProperties.Name="No due date" AutomationProperties.AutomationId="UndatedList">
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate x:DataType="core:Occurrence">
+                                                <Border BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Padding="12" Margin="0,0,0,8">
+                                                    <StackPanel Spacing="6">
+                                                        <TextBlock Text="{Binding Title}" TextWrapping="Wrap" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                                        <TextBlock Text="{Binding DueLabel}" TextWrapping="Wrap" />
+                                                        <TextBlock Text="{Binding RecurrenceLabel}" TextWrapping="Wrap" />
+                                                        <Button Content="Complete" Tag="{Binding}" Click="CompleteClick"
+                                                                AutomationProperties.Name="{Binding CompleteLabel}" />
+                                                    </StackPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
+                                </StackPanel>
+                                <TextBlock Text="History" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="EmptyHistory" Text="Completed and missed tasks will appear here." />
+                                <ListView x:Name="HistoryList" SelectionMode="None" AutomationProperties.Name="History" AutomationProperties.AutomationId="HistoryList">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="core:Occurrence">
+                                            <Border BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Padding="12" Margin="0,0,0,8">
+                                                <StackPanel Spacing="6">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <FontIcon Glyph="{Binding StatusGlyph}" FontSize="14" AutomationProperties.AccessibilityView="Raw" />
+                                                        <TextBlock Text="{Binding StatusLabel}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding Title}" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding DueLabel}" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding RecurrenceLabel}" TextWrapping="Wrap" />
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                            </StackPanel>
                         </StackPanel>
                         <StackPanel x:Name="ProfilePanel" Spacing="12" Visibility="Collapsed">
                             <TextBlock Text="Profile" Style="{StaticResource SubtitleTextBlockStyle}" />
@@ -85,6 +176,8 @@
                             <TextBlock x:Name="Email" TextWrapping="Wrap" AutomationProperties.AutomationId="Email" />
                             <TextBlock Text="Email is managed by your identity provider." TextWrapping="Wrap" />
                             <Button Content="Save profile" Click="SaveProfileClick" AutomationProperties.AutomationId="SaveProfile" />
+                            <TextBox x:Name="ProfileTimezoneBox" Header="Timezone (IANA, for example Europe/Istanbul)" MaxLength="100" AutomationProperties.AutomationId="ProfileTimezone" />
+                            <Button Content="Save timezone" Click="SaveTimezoneClick" AutomationProperties.AutomationId="SaveTimezone" />
                         </StackPanel>
                         <StackPanel x:Name="UsersPanel" Spacing="12" Visibility="Collapsed">
                             <TextBlock Text="Users" Style="{StaticResource SubtitleTextBlockStyle}" />

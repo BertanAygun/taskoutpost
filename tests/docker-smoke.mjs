@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, writeFile, chmod, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -127,28 +128,52 @@ try {
     "X-CSRF-Token": me.csrf_token,
     "Content-Type": "application/json",
   };
-  const create = await fetch(`${base}/api/v1/tasks`, {
+  const profile = await fetch(`${base}/api/v1/me`, {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify({ timezone: "UTC" }),
+  });
+  assert.equal(profile.status, 200);
+  const previewResponse = await fetch(`${base}/api/v1/task-previews`, {
     method: "POST",
     headers,
-    body: JSON.stringify({ title: "Persist across container restart" }),
+    body: JSON.stringify({
+      text: "Persist across container restart every day",
+    }),
+  });
+  assert.equal(previewResponse.status, 200);
+  const preview = await previewResponse.json();
+  const create = await fetch(`${base}/api/v1/task-definitions`, {
+    method: "POST",
+    headers: { ...headers, "Idempotency-Key": randomUUID() },
+    body: JSON.stringify({
+      title: preview.title,
+      due_date: preview.due_date,
+      timezone: preview.timezone,
+      recurrence: preview.recurrence,
+    }),
   });
   assert.equal(create.status, 201);
-  const task = await create.json();
+  const { occurrence: task } = await create.json();
   docker("restart", name);
   await ready();
-  const list = await fetch(`${base}/api/v1/tasks`, {
+  const list = await fetch(`${base}/api/v1/occurrences?view=today`, {
     headers: { Cookie: sessionCookie },
   });
   assert.equal(list.status, 200);
-  assert.deepEqual(await list.json(), [task]);
-  const complete = await fetch(`${base}/api/v1/tasks/${task.id}/complete`, {
-    method: "POST",
-    headers,
-  });
+  assert.deepEqual((await list.json()).items, [task]);
+  const complete = await fetch(
+    `${base}/api/v1/occurrences/${task.id}/complete`,
+    {
+      method: "POST",
+      headers,
+    },
+  );
   assert.equal(complete.status, 200);
   const completed = await complete.json();
-  assert.equal(completed.created_at, task.created_at);
-  assert.ok(completed.completed_at);
+  assert.equal(completed.occurrence.created_at, task.created_at);
+  assert.ok(completed.occurrence.completed_at);
+  assert.ok(completed.next_due_date);
   assert.equal((await fetch(`${base}/config/config.json`)).status, 404);
   console.log(
     "Docker smoke passed: real OIDC, two mounts, non-root user, task/session persistence.",

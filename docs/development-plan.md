@@ -21,7 +21,7 @@ ADRs 5-9 narrow and clarify the initial delivery:
 - Pocket ID-compatible OIDC, controlled first-admin bootstrap, pending-user
   approval, roles, disablement, display-name edits, and provider-managed email.
 - Private tasks with creation/completion timestamps and idempotent completion.
-  There are no due dates, labels, recurrence, or natural-language parsing yet.
+  ADR 13 since replaced this model with dated occurrences (see below).
 - Validated JSON settings, separate config/data mounts, a bundled Rust/web
   executable, Docker/Compose files, and CI packaging for Linux and Windows.
 - Rust unit/API tests and Playwright journeys against a real signed-token
@@ -38,6 +38,31 @@ still requires operator-supplied settings. Published images, GitHub releases,
 and hosted CI results only exist after the workflows run on GitHub.
 See [deployment](deployment.md) and [development commands](development-environment.md).
 
+### Scheduling increment (first slice implemented)
+
+[ADR 13](adr/adr_13.md) is implemented: migration `0003` converts v0.1 tasks to
+undated occurrences; users confirm an IANA timezone; deterministic previews and
+idempotent confirmation create one-off, fixed `every`, or completion-relative
+`every!` definitions; and web, Android, and Windows clients show Overdue, Today,
+Upcoming, Undated, and History with Not done distinct from Completed. Schedule
+edits, archival/cancellation, definition endpoints, API keys, and MCP remain
+planned.
+
+[The data/API design](data-api-design.md), [ADR 10](adr/adr_10.md), and
+[ADR 11](adr/adr_11.md) specify date-based task activation, both `every` and
+`every!` recurrence, a replacement definition/occurrence API contract at the
+existing paths, and HTTP MCP with per-user keys managed from web Profile. They
+replace conflicting future-roadmap assumptions below, not shipped v0.1 behavior.
+Labels and notifications remain deferred.
+
+Fixed schedules close unfinished predecessors as Not done at the next activation;
+completion-relative schedules retain overdue work until completion. Both retain
+stable occurrence history. The linked design contains migration/compatibility,
+month/year arithmetic, transaction/race behavior, credential lifecycle, exact
+proposed endpoint/tool shapes, implementation slices, and verification criteria.
+The API change is breaking by design: server and all matching clients update
+together; there is no parallel API version or old-client compatibility mode.
+
 ### Expanded product direction (beyond v0.1)
 
 | Question | Initial decision |
@@ -46,9 +71,9 @@ See [deployment](deployment.md) and [development commands](development-environme
 | Registration | Operator-controlled bootstrap, then admin approval; invitations can come later. |
 | Task visibility | Private per user, including labels and completion history. |
 | Grouping | Future flat labels per task, not nested projects. |
-| Due dates | Not in v0.1; future date-only values, with times deferred. |
-| Recurrence | Not in v0.1; future fixed schedule anchored to a confirmed start date. |
-| Language | Not in v0.1; future deterministic English input with no required AI service. |
+| Due dates | Implemented by ADR 13 as date-only values; times deferred. |
+| Recurrence | Implemented by ADR 13: fixed `every` and completion-relative `every!` with day/week/month/year intervals; edits remain planned. |
+| Language | Implemented for ADR 13 date/recurrence clauses with deterministic English and no AI service. |
 | Native clients | Responsive web first; then online-first Kotlin Android and C#/WinUI 3 Windows apps with separate UX. |
 | Offline support | Not part of MVP; do not promise offline mutations. |
 | Deployment | One replica, one app process, embedded SQLite on a volume. |
@@ -100,89 +125,46 @@ compose.yaml
 
 Serve the web UI and API on the same origin. Browser clients never connect to
 SQLite directly. The initial `/api/v1` API exposes setup status, the current user,
-admin user management, and tasks; its contract lives in `api\openapi.yaml`.
-Future labels, parse previews, and scheduling need new API definitions.
+admin user management, parse previews, task definitions, and occurrences; its
+contract lives in `api\openapi.yaml`. Future labels need new API definitions.
 Keep server-side validation authoritative for every client.
+The next proposal replaces the task/profile contract in place. Breaking changes
+are acceptable while users update matching client versions together.
 
-### Future scheduling data model (not the initial schema)
+### Scheduling data model (implemented by ADR 13)
 
-| Entity | Important fields and invariants |
-| --- | --- |
-| Family | Singleton deployment family and bootstrap state. |
-| User | Family ID, display name, IANA timezone, typed admin/member role, active state. |
-| External identity | User ID, issuer, subject; unique on `(issuer, subject)`. |
-| Invitation | Family, inviter, hashed single-use token, expiry, acceptance state. |
-| Session | User ID, hashed opaque token, expiry, revocation state. |
-| Label | Owner, name, optional color; owner-scoped name uniqueness. |
-| Task definition | Owner, title, active/archived state, current schedule revision. |
-| Task-label link | Task and label IDs; enforce matching ownership. |
-| Schedule revision | Task, effective date, anchor date, schedule timezone, typed recurrence and interval, generation cursor. |
-| Task occurrence | Owner, task/revision IDs, stable ID, original due date, title/label snapshots, status, UTC completion time and completing user. |
+Use separate owner-scoped task definitions, immutable schedule revisions, and
+stable historical occurrences. New scheduled tasks require due dates; legacy
+tasks migrate as undated one-offs without inventing dates or altering timestamps.
+Typed occurrence states distinguish pending, completed, Not done, and cancelled.
+Keep at most one pending occurrence per definition and one non-cancelled occurrence
+per scheduled date, with database-enforced ownership and successor uniqueness.
 
-An undated one-off task has one undated occurrence. A dated one-off task has one
-dated occurrence. Recurring tasks always have a start date and generate dated
-occurrences. Use application validation and database constraints to enforce
-consistent pending/completed state and completion metadata.
+The [detailed design](data-api-design.md#3-persistent-model) is the authoritative
+proposal for fields, constraints, indexes, and migration. Future labels must retain
+historical snapshots when added; this increment does not introduce labels.
 
-Occurrence snapshots retain the visible title and label names at materialization;
-later task edits or label renames must not change completed history. An edit that
-should affect future materialized occurrences must explicitly reconcile only
-eligible future pending occurrences. Never hard-delete completed occurrences as
-part of archiving a task, changing a schedule, or removing a label.
+### Recurrence and views (ADR 13 slice implemented; edits planned)
 
-Enforce one live occurrence per task and scheduled calendar date, including
-across schedule revisions. Retain cancelled future occurrences as history and
-exclude them from the live-occurrence uniqueness rule. Enforce one occurrence
-for an undated one-off task separately. Add indexes for owner/status/due-date
-queries and owner/completion-time history queries.
+1. Parse deterministic English into explicit title, date, typed recurrence, and
+   timezone fields. Preview and confirm before writing; never silently guess.
+2. `every` generates from a fixed anchor. When a successor activates, pending
+   prior work closes as Not done. Catch-up retains every missed date as history.
+3. `every!` creates its successor only on completion, relative to the actual local
+   completion date. Uncompleted work stays overdue without producing more tasks.
+4. Support bounded day/week/month/year intervals with explicit calendar clamping.
+   Profile timezone changes affect view grouping, not stored dates or rule zones.
+5. Use short transactions, persistent bounded catch-up, and unique constraints.
+   Reconcile before authoritative views/completion; report incomplete catch-up
+   rather than pretending partial results are complete.
+6. Today and Overdue contain only pending work due today/before today. Upcoming
+   is separate; history distinguishes completed, Not done, and cancelled.
+7. Preserve the first completion timestamp on retry; create successors exactly
+   once. Preserve already-due history during future-effective edits. Defer reopen.
 
-### Future recurrence and views (not implemented)
-
-1. Parse input into a typed proposal: title, labels, optional due/start date,
-   optional recurrence, timezone, and any validation messages. Return explicit
-   structured fields, not just a rewritten natural-language string.
-2. Resolve relative dates using the authenticated user's timezone and an
-   injected clock. Default an unspecified recurring start date to today, but
-   show that date in the confirmation UI.
-3. Generate occurrences transactionally in bounded batches through a documented
-   near-term horizon. Persist the generation cursor. A uniqueness constraint
-   makes retries and concurrent workers safe.
-4. On startup and periodically, catch up from the cursor, retaining every missed
-   due date. Long outages may require multiple batches; do not advance the cursor
-   past ungenerated dates.
-5. Before returning Today/Overdue, ensure relevant schedules are caught up through
-   today. If bounded work is incomplete, report a catch-up state instead of
-   presenting partial results as complete. Correctness must not depend solely on
-   a timer firing at midnight.
-6. Completing an occurrence records the actual UTC completion instant, even if
-   late. It does not reschedule the series. Repeated completion requests are
-   idempotent and preserve the original completion timestamp. Reopening clears
-   the active completion metadata; an append-only reopen audit is future work.
-7. Today selects pending occurrences where `due_date = user_local_today`;
-   Overdue selects pending occurrences where `due_date < user_local_today`.
-   Undated occurrences appear only in All Tasks; completed occurrences appear
-   in history, ordered by completion time with pagination.
-
-For series edits, require an effective date after today in the schedule's stored
-timezone. Close the prior revision, cancel only affected future pending
-occurrences, and generate the replacement revision atomically. Completed and
-already-due occurrences remain unchanged. Archiving stops generation, preserves
-history, and asks whether existing pending occurrences should remain or be
-cancelled; it never silently marks them complete.
-
-Initial recurrence grammar: `every day`, `every N days`, `every week`, and
-`every N weeks`, with positive bounded integers. Weeks mean seven calendar days
-from the anchor. Also accept `today`, `tomorrow`, `YYYY-MM-DD`, and `#label` tokens.
-Keep numbers, length limits, and error messages documented in the parser contract.
-Do not silently treat unsupported schedule-like text such as `every month` as a
-valid recurring rule. Show a correction path and a literal-title escape for text
-that merely resembles scheduling syntax.
-
-Test month/year boundaries, leap days, timezone changes, daylight-saving
-boundaries, multiple missed intervals, and concurrent generation. Date-only
-schedules use calendar arithmetic, not elapsed hours. A profile timezone change
-changes the definition of today, but does not rewrite stored due dates or the
-timezone attached to existing schedule revisions.
+See the linked design for exact race, edit/archive, paging, month-end, migration,
+API-key, and MCP contracts. HTTP MCP calls the same domain services and uses
+separate hashed owner-scoped keys, not browser/native/provider tokens.
 
 ### Original expanded authentication plan
 
@@ -224,8 +206,10 @@ there is no refresh token in this version.
 
 The milestones below describe the broader app, not sequential blockers for
 v0.1. Several foundation, auth, task, and deployment items have already been
-implemented in the first slice above; dates, recurrence, and invitations
-remain deferred.
+implemented in the first slice above. ADR 13 implements dates, timezone
+preferences, previews, and both recurrence modes without labels, archival,
+series edits, or an in-process worker (reconciliation runs on request);
+invitations remain deferred.
 
 ### 0. Repository and engineering foundation
 
@@ -258,10 +242,11 @@ bootstrap, and subsequent membership cannot bypass invitation rules.
 Depends on milestone 1.
 
 - Implement task definitions, occurrences, labels, and owner-scoped API access.
-- Add explicit date entry, label selection, complete/reopen, and task archival.
+- Add explicit date entry, completion, and task archival; labels/reopen are
+  separate later increments under the new proposal.
 - Ship Today and Overdue first, with a small All Tasks list for undated work.
-- Add paginated completion history with original due date and actual completion
-  timestamp; display times locally without altering stored UTC values.
+- Add paginated history with original due date, distinct closure status, and
+  actual completion/closure timestamps; display times locally.
 - Cover cross-user reads/writes, completion retries, snapshots, empty states,
   accessible keyboard controls, and local-date boundaries.
 
@@ -277,12 +262,14 @@ Depends on milestone 2.
 - Add the deterministic parser and structured confirmation/editing UI.
 - Define and document the supported grammar and unsupported-input behavior.
 - Add future-only series editing without modifying due or completed history.
-- Test crash/restart behavior, concurrent catch-up, large missed ranges, parsing
-  ambiguity, leap days, timezone changes, and fixed-anchor late completion.
+- Test crash/restart behavior, concurrent catch-up/completion, large missed
+  ranges, parsing ambiguity, calendar boundaries, fixed-anchor supersession,
+  and exactly-once completion-relative successors.
 
-**Exit:** `Clean downstairs every 3 days #home` previews correctly, produces
-distinct scheduled occurrences, and preserves every missed and completed date
-across restarts and schedule edits.
+**Exit:** `Clean downstairs every 3 days` and `Clean downstairs every! 3 days`
+preview distinctly, follow their different lifecycle rules, and preserve
+missed/completed history across restarts and edits. The proposed MCP adapter
+provides equivalent owner-scoped task operations with revocable Profile keys.
 
 ### 4. Self-hosted web MVP
 
@@ -352,7 +339,8 @@ scoped follow-ups with their own acceptance criteria.
   performance machinery or considering a server database.
 - Keep duplication between native clients limited to UI and platform integration;
   move logic both apps need into the server API.
-- Evaluate a monthly/weekday recurrence library only when expanding the grammar;
-  a general natural-language parser is not an MVP dependency.
+- Select maintained calendar/timezone support for the proposed month/year
+  intervals; arbitrary weekday rules and a broad natural-language parser remain
+  outside the next increment.
 - Choose publication channels and release signing when each native client starts.
 - Revisit multi-family hosting only with an explicit tenant-isolation design.

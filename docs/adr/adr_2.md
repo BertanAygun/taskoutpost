@@ -4,6 +4,8 @@ Status: Superseded
 Date: 2026-12-05
 Superseded for the initial release by: [ADR 7](adr_7.md).
 The scheduling design below remains future-design history, not v0.1 scope.
+[ADR 10](adr_10.md) now proposes replacing its fixed-only recurrence and
+accumulated pending backlog; the original rationale below is retained.
 
 ## Context
 

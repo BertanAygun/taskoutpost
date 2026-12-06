@@ -10,9 +10,11 @@ public interface ICredentialStore
     void SaveServer(string server);
 }
 
+public sealed record Occurrences(Occurrence[] Overdue, Occurrence[] Today, Occurrence[] Upcoming, Occurrence[] Undated, Occurrence[] History, DateOnly? Date);
+
 public sealed record ClientState(
-    string Server = "", User? User = null, TaskItem[]? Tasks = null, User[]? Users = null,
-    bool Busy = false, NativeStart? Pending = null, string? Error = null, string? Notice = null);
+    string Server = "", User? User = null, Occurrences? Occurrences = null, User[]? Users = null,
+    bool Busy = false, NativeStart? Pending = null, string? Error = null, string? Notice = null, Preview? Preview = null);
 
 public sealed class ClientController(ICredentialStore credentials, string server, Func<Uri, IOutpostApi>? factory = null) : IDisposable
 {
@@ -22,6 +24,7 @@ public sealed class ClientController(ICredentialStore credentials, string server
     private CancellationTokenSource? signIn;
     private readonly CancellationTokenSource lifetime = new();
     private readonly Func<Uri, IOutpostApi> createApi = factory ?? (uri => new OutpostApi(uri));
+    private Guid previewKey;
     private void Set(ClientState state) { State = state; Changed?.Invoke(); }
 
     private async Task RunAsync(Func<CancellationToken, Task> action, CancellationToken cancellation)
@@ -46,9 +49,20 @@ public sealed class ClientController(ICredentialStore credentials, string server
     {
         var client = api ?? throw new InvalidOperationException("Please sign in first.");
         var user = await client.MeAsync(cancellation);
-        var tasks = await client.TasksAsync(cancellation);
+        Occurrences? occurrences = null;
+        if (user.Timezone is not null)
+        {
+            var today = await client.OccurrencesAsync(OccurrenceView.Today, cancellation);
+            occurrences = new Occurrences(
+                (await client.OccurrencesAsync(OccurrenceView.Overdue, cancellation)).Items,
+                today.Items,
+                (await client.OccurrencesAsync(OccurrenceView.Upcoming, cancellation)).Items,
+                (await client.OccurrencesAsync(OccurrenceView.Undated, cancellation)).Items,
+                (await client.OccurrencesAsync(OccurrenceView.History, cancellation)).Items,
+                today.Today);
+        }
         var users = user.Role == Role.Admin ? await client.UsersAsync(cancellation) : [];
-        Set(State with { User = user, Tasks = tasks, Users = users });
+        Set(State with { User = user, Occurrences = occurrences, Users = users });
     }
 
     public Task RestoreAsync() => RunAsync(async cancellation =>
@@ -100,15 +114,59 @@ public sealed class ClientController(ICredentialStore credentials, string server
 
     public void CancelSignIn() => signIn?.Cancel();
     public Task RefreshAsync() => RunAsync(LoadAsync, lifetime.Token);
-    public Task AddAsync(string title) => RunAsync(async cancellation =>
+    public Task ConfirmTimezoneAsync(string timezone) => RunAsync(async cancellation =>
     {
-        await api!.AddAsync(title.Trim(), cancellation);
+        var zone = timezone.Trim();
+        if (zone.Length == 0) throw new InvalidOperationException("Enter an IANA timezone such as Europe/Istanbul.");
+        await api!.UpdateTimezoneAsync(zone, cancellation);
+        ClearPreview();
         await LoadAsync(cancellation);
+        Set(State with { Notice = $"Timezone set to {State.User?.Timezone ?? zone}." });
     }, lifetime.Token);
+
+    public Task PreviewAsync(string text) => RunAsync(async cancellation =>
+    {
+        ClearPreview();
+        if (string.IsNullOrWhiteSpace(text)) throw new InvalidOperationException("Describe the task to preview it.");
+        var preview = await api!.PreviewAsync(text.Trim(), cancellation);
+        // One key per preview, so retrying the same confirmation cannot create a duplicate.
+        previewKey = Guid.NewGuid();
+        Set(State with { Preview = preview });
+    }, lifetime.Token);
+
+    public void ClearPreview()
+    {
+        if (State.Preview is null) return;
+        Set(State with { Preview = null });
+    }
+
+    public Task ConfirmPreviewAsync() => RunAsync(async cancellation =>
+    {
+        var preview = State.Preview ?? throw new InvalidOperationException("Preview the task before confirming it.");
+        try
+        {
+            await api!.CreateDefinitionAsync(preview, previewKey, cancellation);
+        }
+        catch (ApiException error) when (error.Code is "timezone_changed" or "timezone_required" or "due_date_in_past")
+        {
+            Set(State with { Preview = null });
+            throw;
+        }
+        Set(State with { Preview = null });
+        await LoadAsync(cancellation);
+        Set(State with { Notice = $"Added {preview.Title}." });
+    }, lifetime.Token);
+
     public Task CompleteAsync(string id) => RunAsync(async cancellation =>
     {
-        await api!.CompleteAsync(id, cancellation);
+        var completion = await api!.CompleteAsync(id, cancellation);
         await LoadAsync(cancellation);
+        Set(State with
+        {
+            Notice = completion.NextDueDate is { } next
+                ? $"Completed {completion.Occurrence.Title}. Next: {DateText.Format(next)}"
+                : $"Completed {completion.Occurrence.Title}."
+        });
     }, lifetime.Token);
     public Task ProfileAsync(string name) => RunAsync(async cancellation =>
     {

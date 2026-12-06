@@ -167,8 +167,9 @@ pub async fn login(
         && hash(request.bootstrap_secret.as_deref().unwrap_or_default())
             != hash(&state.config.bootstrap_secret)
     {
-        return Err(AppError(
+        return Err(AppError::new(
             StatusCode::FORBIDDEN,
+            "bootstrap_secret_required",
             "The bootstrap secret is required",
         ));
     }
@@ -314,7 +315,7 @@ pub async fn callback(
         header::SET_COOKIE,
         set_cookie(&state, "session", &token, lifetime)
             .parse()
-            .map_err(|_| AppError(StatusCode::INTERNAL_SERVER_ERROR, "Session creation failed"))?,
+            .map_err(|_| crate::error::internal())?,
     );
     Ok(response)
 }

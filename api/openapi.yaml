@@ -7,7 +7,7 @@ info:
     the matching Origin and X-CSRF-Token from /api/v1/me. Native apps use the
     verifier-bound browser approval endpoints and Authorization: Bearer credentials.
     Bearer requests must omit Origin and cookies; they do not use CSRF tokens.
-    Tasks have no due dates. All timestamps are server-generated UTC instants.
+    Due dates are calendar dates evaluated in the user's IANA timezone. Instants are UTC.
 security:
   - session: []
   - native: []
@@ -209,12 +209,16 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [display_name]
+              minProperties: 1
               properties:
                 display_name:
                   type: string
                   minLength: 1
                   maxLength: 100
+                timezone:
+                  type: string
+                  description: IANA timezone, for example Europe/Istanbul
+                  example: Europe/Istanbul
       responses:
         "200":
           $ref: "#/components/responses/User"
@@ -269,20 +273,13 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
-  /api/v1/tasks:
-    get:
-      responses:
-        "200":
-          description: Current user's pending and completed tasks, newest first
-          content:
-            application/json:
-              schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/Task"
-        "401":
-          $ref: "#/components/responses/Unauthorized"
+  /api/v1/task-previews:
     post:
+      description: |
+        Parses entry text deterministically into a typed preview. Nothing is saved.
+        Supported trailing clauses: "every [N] day|week|month|year(s)" (fixed),
+        "every! [N] ..." (after completion), "today", "tomorrow", "YYYY-MM-DD",
+        optionally preceded by "on" or "starting". A leading double-quoted title is literal.
       parameters:
         - $ref: "#/components/parameters/Csrf"
       requestBody:
@@ -292,44 +289,135 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [title]
+              required: [text]
               properties:
-                title:
+                text:
                   type: string
                   minLength: 1
-                  maxLength: 500
+                  maxLength: 1000
       responses:
-        "201":
-          description: Created task
+        "200":
+          description: Preview to confirm before creation
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Task"
+                $ref: "#/components/schemas/Preview"
         "400":
           $ref: "#/components/responses/Invalid"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
-  /api/v1/tasks/{id}/complete:
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/task-definitions:
+    post:
+      description: Creates a confirmed task and its first occurrence. Replays with the same key and body return the same resource.
+      parameters:
+        - $ref: "#/components/parameters/Csrf"
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NewDefinition"
+      responses:
+        "201":
+          description: Created, or replayed, task definition and first occurrence
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Created"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/occurrences:
+    get:
+      description: |
+        Lists the current user's occurrences after bringing fixed schedules up to date.
+        Dated views are empty until the user confirms a timezone.
+      parameters:
+        - in: query
+          name: view
+          required: true
+          schema:
+            type: string
+            enum: [today, overdue, upcoming, history, undated]
+        - in: query
+          name: limit
+          description: History only; newest items first
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: Occurrences in the requested view
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OccurrenceList"
+        "400":
+          $ref: "#/components/responses/Invalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /api/v1/occurrences/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      responses:
+        "200":
+          description: Occurrence
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Occurrence"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /api/v1/occurrences/{id}/complete:
     parameters:
       - $ref: "#/components/parameters/Id"
     post:
+      description: |
+        Completes a due pending occurrence. Repeats return the first result. Completing an
+        "every!" occurrence creates exactly one next occurrence.
       parameters:
         - $ref: "#/components/parameters/Csrf"
       responses:
         "200":
-          description: Completed task; repeats preserve the original completion timestamp
+          description: Completed occurrence and the next occurrence or date, if any
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/Task"
+                $ref: "#/components/schemas/Completion"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/Unavailable"
 components:
   securitySchemes:
     native:
@@ -387,6 +475,23 @@ components:
         application/json:
           schema:
             $ref: "#/components/schemas/Error"
+    Conflict:
+      description: |
+        timezone_required, timezone_changed, idempotency_conflict, occurrence_closed, or not_active
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unavailable:
+      description: schedule_catch_up or schedule_error; retry after the Retry-After seconds
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
   schemas:
     NativeStart:
       type: object
@@ -435,7 +540,7 @@ components:
       enum: [pending, active, disabled]
     User:
       type: object
-      required: [id, display_name, email, role, status, created_at]
+      required: [id, display_name, email, role, status, created_at, timezone]
       properties:
         id:
           type: string
@@ -452,9 +557,91 @@ components:
         created_at:
           type: string
           format: date-time
-    Task:
+        timezone:
+          type: string
+          nullable: true
+          description: Confirmed IANA timezone; null until the user confirms one
+    Unit:
+      type: string
+      enum: [day, week, month, year]
+    Recurrence:
       type: object
-      required: [id, title, created_at, completed_at]
+      additionalProperties: false
+      required: [mode, interval]
+      properties:
+        mode:
+          type: string
+          enum: [fixed, after_completion]
+          description: fixed is "every"; after_completion is "every!"
+        interval:
+          type: object
+          additionalProperties: false
+          required: [count, unit]
+          properties:
+            count:
+              type: integer
+              minimum: 1
+              maximum: 1000
+            unit:
+              $ref: "#/components/schemas/Unit"
+    Preview:
+      type: object
+      required: [title, due_date, recurrence, timezone, today, warnings, dates]
+      properties:
+        title:
+          type: string
+        due_date:
+          type: string
+          format: date
+        recurrence:
+          allOf:
+            - $ref: "#/components/schemas/Recurrence"
+          nullable: true
+        timezone:
+          type: string
+        today:
+          type: string
+          format: date
+        warnings:
+          type: array
+          items:
+            type: string
+            enum: [due_date_defaulted_to_today]
+        dates:
+          type: array
+          description: Up to five scheduled dates; conditional dates depend on completion
+          items:
+            type: object
+            required: [date, conditional]
+            properties:
+              date:
+                type: string
+                format: date
+              conditional:
+                type: boolean
+    NewDefinition:
+      type: object
+      additionalProperties: false
+      required: [title, due_date, timezone, recurrence]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+        due_date:
+          type: string
+          format: date
+          description: Today or later in the user's timezone
+        timezone:
+          type: string
+          description: Must equal the profile timezone shown in the preview
+        recurrence:
+          allOf:
+            - $ref: "#/components/schemas/Recurrence"
+          nullable: true
+    Definition:
+      type: object
+      required: [id, title, created_at, timezone, recurrence]
       properties:
         id:
           type: string
@@ -464,10 +651,112 @@ components:
         created_at:
           type: string
           format: date-time
+        timezone:
+          type: string
+          nullable: true
+        recurrence:
+          allOf:
+            - $ref: "#/components/schemas/Recurrence"
+          nullable: true
+    Created:
+      type: object
+      required: [definition, occurrence]
+      properties:
+        definition:
+          $ref: "#/components/schemas/Definition"
+        occurrence:
+          $ref: "#/components/schemas/Occurrence"
+    OccurrenceStatus:
+      type: string
+      enum: [pending, completed, not_done, cancelled]
+    Occurrence:
+      type: object
+      required:
+        [
+          id,
+          definition_id,
+          revision_id,
+          title,
+          due_date,
+          status,
+          created_at,
+          completed_at,
+          closed_at,
+          closure_reason,
+          recurrence,
+        ]
+      properties:
+        id:
+          type: string
+          format: uuid
+        definition_id:
+          type: string
+          format: uuid
+        revision_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          description: Title when this occurrence was created
+        due_date:
+          type: string
+          format: date
+          nullable: true
+          description: Calendar date; null only for tasks migrated from v0.1
+        status:
+          $ref: "#/components/schemas/OccurrenceStatus"
+        created_at:
+          type: string
+          format: date-time
         completed_at:
           type: string
           format: date-time
           nullable: true
+        closed_at:
+          type: string
+          format: date-time
+          nullable: true
+        closure_reason:
+          type: string
+          enum: [completed, superseded, cancelled]
+          nullable: true
+        recurrence:
+          allOf:
+            - $ref: "#/components/schemas/Recurrence"
+          nullable: true
+    OccurrenceList:
+      type: object
+      required: [items, today, timezone, as_of]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Occurrence"
+        today:
+          type: string
+          format: date
+          nullable: true
+        timezone:
+          type: string
+          nullable: true
+        as_of:
+          type: string
+          format: date-time
+    Completion:
+      type: object
+      required: [occurrence, next_occurrence, next_due_date]
+      properties:
+        occurrence:
+          $ref: "#/components/schemas/Occurrence"
+        next_occurrence:
+          allOf:
+            - $ref: "#/components/schemas/Occurrence"
+          nullable: true
+        next_due_date:
+          type: string
+          format: date
+          nullable: true
+          description: Next scheduled date, including fixed dates created on that day
     Me:
       type: object
       required: [user, csrf_token]
@@ -486,7 +775,11 @@ components:
           type: string
     Error:
       type: object
-      required: [error]
+      required: [error, code]
       properties:
         error:
           type: string
+          description: Message suitable for display
+        code:
+          type: string
+          description: Stable machine-readable code

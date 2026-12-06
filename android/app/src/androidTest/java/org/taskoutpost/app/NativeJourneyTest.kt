@@ -2,14 +2,18 @@ package org.taskoutpost.app
 
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicReference
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -22,12 +26,14 @@ class NativeJourneyTest {
     @get:Rule val compose = createComposeRule()
 
     @Test
-    fun realApiBrowserApprovalTasksProfileAdminAndRevocation() {
+    fun realApiBrowserApprovalRecurringTasksProfileAdminAndRevocation() {
         val args = InstrumentationRegistry.getArguments()
         val server =
             requireNotNull(args.getString("server")).also {
                 require(it.isNotBlank()) { "Run through tests/native/run.mjs android" }
             }
+        val today = requireNotNull(args.getString("today")).also { require(it.isNotBlank()) }
+        val next = LocalDate.parse(today).plusDays(2).toString()
         val store =
             SecureCredentials(ApplicationProvider.getApplicationContext(), "outpost-ui-test")
         store.clear(server)
@@ -62,16 +68,32 @@ class NativeJourneyTest {
             controller.state.value.user != null && !controller.state.value.busy
         }
         assertNotNull(store.read(server))
-        compose.onNodeWithText("What needs doing?").performTextInput("Android journey task")
-        compose.onNodeWithText("Add task").performClick()
+        compose.onNodeWithText("Confirm timezone").performClick()
         compose.waitUntil(20_000) {
-            controller.state.value.tasks.size == 1 && !controller.state.value.busy
+            controller.state.value.user?.timezone != null && !controller.state.value.busy
         }
-        compose.onNodeWithText("Complete Android journey task").performScrollTo().performClick()
+        compose.onNodeWithText("What needs doing?").performTextInput("Water plants every! 2 days")
+        compose.onNodeWithText("Preview").performClick()
         compose.waitUntil(20_000) {
-            controller.state.value.tasks.single().completedAt != null &&
+            controller.state.value.preview != null && !controller.state.value.busy
+        }
+        assertEquals(today, controller.state.value.preview?.dueDate)
+        compose.onNodeWithText("Every! 2 days (after completion)").assertExists()
+        compose.onNodeWithText("Confirm").performClick()
+        compose.waitUntil(20_000) {
+            controller.state.value.today.size == 1 && !controller.state.value.busy
+        }
+        val tasks = compose.onNodeWithTag("tasks-list")
+        tasks.performScrollToNode(hasText("Complete Water plants"))
+        compose.onNodeWithText("Complete Water plants").performClick()
+        compose.waitUntil(20_000) {
+            controller.state.value.history.any { it.status == OccurrenceStatus.COMPLETED } &&
                 !controller.state.value.busy
         }
+        compose.onNodeWithText("Next: $next").assertExists()
+        assertEquals(next, controller.state.value.upcoming.single().dueDate)
+        assertTrue(controller.state.value.today.isEmpty())
+        tasks.performScrollToNode(hasText("Completed: ", substring = true))
         compose.onNodeWithText("Completed: ", substring = true).assertExists()
         compose.onNodeWithText("Profile", useUnmergedTree = true).performClick()
         compose.onNodeWithText("Display name").performTextClearance()

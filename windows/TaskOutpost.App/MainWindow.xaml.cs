@@ -11,6 +11,9 @@ public sealed partial class MainWindow : Window
     private User? renderedUser;
     private string? renderedError;
     private string? renderedNotice;
+    private string? renderedTimezone;
+    private bool timezoneRendered;
+    private readonly string proposedTimezone = DeviceTimezone.Propose(TimeZoneInfo.Local) ?? "";
     private string selected = "tasks";
 
     public MainWindow()
@@ -50,6 +53,7 @@ public sealed partial class MainWindow : Window
             Message.Message = state.Error ?? state.Notice ?? "";
             Message.Severity = state.Error is null ? InfoBarSeverity.Success : InfoBarSeverity.Error;
             Message.IsOpen = state.Error is not null || state.Notice is not null;
+            RetryButton.Visibility = Show(state.Error is not null && state.User is not null);
             renderedError = state.Error;
             renderedNotice = state.Notice;
         }
@@ -59,15 +63,39 @@ public sealed partial class MainWindow : Window
             Email.Text = $"Email: {user.Email}";
             if (renderedUser != user) NameBox.Text = user.DisplayName;
             renderedUser = user;
+            if (!timezoneRendered || renderedTimezone != user.Timezone)
+            {
+                TimezoneBox.Text = user.Timezone ?? proposedTimezone;
+                ProfileTimezoneBox.Text = user.Timezone ?? proposedTimezone;
+                renderedTimezone = user.Timezone;
+                timezoneRendered = true;
+            }
+            TimezonePanel.Visibility = Show(user.Timezone is null);
+            EntryPanel.Visibility = Show(user.Timezone is not null);
+            SectionsPanel.Visibility = Show(user.Timezone is not null);
             UsersTab.Visibility = Show(user.Role == Role.Admin);
             if (selected == "users" && user.Role != Role.Admin)
                 Workspace.SelectedItem = Workspace.MenuItems[0];
         }
-        var tasks = state.Tasks ?? [];
-        PendingTasks.ItemsSource = tasks.Where(task => task.CompletedAt is null).ToArray();
-        CompletedTasks.ItemsSource = tasks.Where(task => task.CompletedAt is not null).ToArray();
-        EmptyTasks.Visibility = Show(tasks.All(task => task.CompletedAt is not null));
-        EmptyHistory.Visibility = Show(tasks.All(task => task.CompletedAt is null));
+        PreviewPanel.Visibility = Show(state.Preview is not null);
+        if (state.Preview is { } preview)
+        {
+            PreviewTitle.Text = $"Title: {preview.Title}";
+            PreviewDue.Text = preview.DueLabel;
+            PreviewRecurrence.Text = preview.RecurrenceLabel;
+            PreviewDates.ItemsSource = preview.Dates;
+        }
+        var occurrences = state.Occurrences ?? new Occurrences([], [], [], [], [], null);
+        OverdueList.ItemsSource = occurrences.Overdue;
+        TodayList.ItemsSource = occurrences.Today;
+        UpcomingList.ItemsSource = occurrences.Upcoming;
+        UndatedList.ItemsSource = occurrences.Undated;
+        HistoryList.ItemsSource = occurrences.History;
+        EmptyOverdue.Visibility = Show(occurrences.Overdue.Length == 0);
+        EmptyToday.Visibility = Show(occurrences.Today.Length == 0);
+        EmptyUpcoming.Visibility = Show(occurrences.Upcoming.Length == 0);
+        UndatedPanel.Visibility = Show(occurrences.Undated.Length != 0);
+        EmptyHistory.Visibility = Show(occurrences.History.Length == 0);
         UsersList.ItemsSource = state.Users ?? [];
     }
 
@@ -84,14 +112,19 @@ public sealed partial class MainWindow : Window
     private void CancelSignInClick(object sender, RoutedEventArgs args) => controller.CancelSignIn();
     private async void RefreshClick(object sender, RoutedEventArgs args) => await controller.RefreshAsync();
     private async void SignOutClick(object sender, RoutedEventArgs args) => await controller.LogoutAsync();
-    private async void AddClick(object sender, RoutedEventArgs args)
+    private async void ConfirmTimezoneClick(object sender, RoutedEventArgs args) => await controller.ConfirmTimezoneAsync(TimezoneBox.Text);
+    private async void SaveTimezoneClick(object sender, RoutedEventArgs args) => await controller.ConfirmTimezoneAsync(ProfileTimezoneBox.Text);
+    private void TaskTextChanged(object sender, TextChangedEventArgs args) => controller.ClearPreview();
+    private async void PreviewClick(object sender, RoutedEventArgs args) => await controller.PreviewAsync(TaskTextBox.Text);
+    private void CancelPreviewClick(object sender, RoutedEventArgs args) => controller.ClearPreview();
+    private async void ConfirmPreviewClick(object sender, RoutedEventArgs args)
     {
-        await controller.AddAsync(TitleBox.Text);
-        if (controller.State.Error is null) TitleBox.Text = "";
+        await controller.ConfirmPreviewAsync();
+        if (controller.State.Error is null) TaskTextBox.Text = "";
     }
     private async void CompleteClick(object sender, RoutedEventArgs args)
     {
-        if (sender is Button { Tag: TaskItem task }) await controller.CompleteAsync(task.Id);
+        if (sender is Button { Tag: Occurrence occurrence }) await controller.CompleteAsync(occurrence.Id);
     }
     private async void SaveProfileClick(object sender, RoutedEventArgs args) => await controller.ProfileAsync(NameBox.Text);
     private async void ApproveClick(object sender, RoutedEventArgs args)

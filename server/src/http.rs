@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AppState, auth,
     error::{AppError, AppResult, invalid},
-    models::{AccountStatus, Role, Task, User, timestamp},
+    models::{AccountStatus, Role, User},
 };
 
 #[derive(Serialize)]
@@ -46,7 +46,7 @@ pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> AppResult<
     }))
 }
 
-fn validate_text(value: &str, max: usize, message: &'static str) -> AppResult<String> {
+pub(crate) fn validate_text(value: &str, max: usize, message: &'static str) -> AppResult<String> {
     let value = value.trim();
     if value.is_empty() || value.chars().count() > max || value.chars().any(char::is_control) {
         return Err(invalid(message));
@@ -57,7 +57,8 @@ fn validate_text(value: &str, max: usize, message: &'static str) -> AppResult<St
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileUpdate {
-    display_name: String,
+    display_name: Option<String>,
+    timezone: Option<String>,
 }
 
 pub async fn update_profile(
@@ -66,15 +67,36 @@ pub async fn update_profile(
     Json(request): Json<ProfileUpdate>,
 ) -> AppResult<Json<User>> {
     let session = auth::mutation(&state, &headers).await?;
-    let name = validate_text(
-        &request.display_name,
-        100,
-        "Display name must contain 1 to 100 characters",
-    )?;
+    if request.display_name.is_none() && request.timezone.is_none() {
+        return Err(invalid("Provide a display name or timezone"));
+    }
+    let name = request
+        .display_name
+        .as_deref()
+        .map(|name| validate_text(name, 100, "Display name must contain 1 to 100 characters"))
+        .transpose()?;
+    let timezone = request
+        .timezone
+        .as_deref()
+        .map(|zone| {
+            crate::schedule::parse_timezone(zone.trim())
+                .map(|zone| zone.name().to_owned())
+                .ok_or_else(|| {
+                    AppError::new(
+                        StatusCode::BAD_REQUEST,
+                        "invalid_timezone",
+                        "Choose a valid IANA timezone such as Europe/Istanbul",
+                    )
+                })
+        })
+        .transpose()?;
     let user = sqlx::query_as::<_, User>(
-        "UPDATE users SET display_name = ?, custom_display_name = 1 WHERE id = ? RETURNING *",
+        "UPDATE users SET display_name = COALESCE(?1, display_name), \
+         custom_display_name = CASE WHEN ?1 IS NULL THEN custom_display_name ELSE 1 END, \
+         timezone = COALESCE(?2, timezone) WHERE id = ?3 RETURNING *",
     )
     .bind(name)
+    .bind(timezone)
     .bind(session.user.id)
     .fetch_one(&state.pool)
     .await?;
@@ -117,7 +139,7 @@ pub async fn update_user(
         .bind(&id)
         .fetch_optional(&mut *tx)
         .await?
-        .ok_or(AppError(StatusCode::NOT_FOUND, "User not found"))?;
+        .ok_or_else(|| AppError::new(StatusCode::NOT_FOUND, "not_found", "User not found"))?;
     let still_admin: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM users WHERE id = ? AND role = 'admin' AND status = 'active')",
     )
@@ -137,8 +159,9 @@ pub async fn update_user(
         .fetch_one(&mut *tx)
         .await?;
         if count <= 1 {
-            return Err(AppError(
+            return Err(AppError::new(
                 StatusCode::CONFLICT,
+                "last_admin",
                 "The last active admin cannot be removed",
             ));
         }
@@ -162,65 +185,4 @@ pub async fn update_user(
     }
     tx.commit().await?;
     Ok(Json(user))
-}
-
-pub async fn tasks(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> AppResult<Json<Vec<Task>>> {
-    let session = auth::session(&state, &headers).await?;
-    let tasks =
-        sqlx::query_as("SELECT * FROM tasks WHERE owner_id = ? ORDER BY created_at DESC, id")
-            .bind(session.user.id)
-            .fetch_all(&state.pool)
-            .await?;
-    Ok(Json(tasks))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NewTask {
-    title: String,
-}
-
-pub async fn create_task(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(request): Json<NewTask>,
-) -> AppResult<(StatusCode, Json<Task>)> {
-    let session = auth::mutation(&state, &headers).await?;
-    let title = validate_text(
-        &request.title,
-        500,
-        "Title must contain 1 to 500 characters",
-    )?;
-    let task = sqlx::query_as(
-        "INSERT INTO tasks (id, owner_id, title, created_at) VALUES (?, ?, ?, ?) RETURNING *",
-    )
-    .bind(uuid::Uuid::new_v4().to_string())
-    .bind(session.user.id)
-    .bind(title)
-    .bind(timestamp())
-    .fetch_one(&state.pool)
-    .await?;
-    Ok((StatusCode::CREATED, Json(task)))
-}
-
-pub async fn complete_task(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Path(id): Path<String>,
-) -> AppResult<Json<Task>> {
-    let session = auth::mutation(&state, &headers).await?;
-    let task = sqlx::query_as(
-        "UPDATE tasks SET completed_at = COALESCE(completed_at, ?) \
-         WHERE id = ? AND owner_id = ? RETURNING *",
-    )
-    .bind(timestamp())
-    .bind(id)
-    .bind(session.user.id)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or(AppError(StatusCode::NOT_FOUND, "Task not found"))?;
-    Ok(Json(task))
 }

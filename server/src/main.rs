@@ -13,7 +13,13 @@ async fn main() -> anyhow::Result<()> {
     let path = match args.next().as_deref() {
         Some("--config") => PathBuf::from(args.next().context("--config requires a file path")?),
         Some("--version") => {
-            println!("taskoutpost {}", env!("CARGO_PKG_VERSION"));
+            // Packaging requires the exact version string, so test builds cannot ship.
+            let suffix = if cfg!(feature = "test-clock") {
+                " (test-clock)"
+            } else {
+                ""
+            };
+            println!("taskoutpost {}{suffix}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         Some("--help") => {

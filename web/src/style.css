@@ -183,9 +183,6 @@ nav .signout {
 .user-list p {
   margin: 4px 0 0;
 }
-.completed strong {
-  color: #50635c;
-}
 .count {
   font-size: 0.8rem;
   padding: 2px 8px;
@@ -200,6 +197,87 @@ nav .signout {
 }
 .user-actions label {
   margin: 0;
+}
+.notice {
+  margin-bottom: 20px;
+  border-color: #d9b56a;
+}
+.profile-section {
+  margin-top: 32px;
+  padding-top: 24px;
+  border-top: 1px solid #e6ebe2;
+}
+.preview {
+  margin-top: 20px;
+  border: 1px solid #b6c8bd;
+  border-radius: 12px;
+  padding: 16px 20px;
+  background: #f8faf6;
+  overflow-wrap: anywhere;
+}
+.preview h3 {
+  margin-top: 0;
+}
+.preview h4 {
+  margin: 16px 0 4px;
+}
+.preview dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+  margin: 0;
+}
+.preview dt {
+  font-weight: 600;
+}
+.preview dd {
+  margin: 0;
+}
+.preview ol {
+  margin: 0;
+  padding-left: 24px;
+}
+.conditional {
+  color: #50635c;
+  font-style: italic;
+}
+.warning {
+  margin: 16px 0 0;
+  background: #fff8e6;
+  border-color: #d9b56a;
+}
+.actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 16px;
+  flex-wrap: wrap;
+}
+.badge {
+  display: inline-block;
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 1px 8px;
+  border-radius: 20px;
+  border: 1px solid transparent;
+}
+.badge.completed {
+  background: #dde9dc;
+  color: #194b39;
+}
+.badge.not_done {
+  background: #fff1e9;
+  border-color: #d3a086;
+  color: #7c311b;
+}
+.badge.cancelled {
+  background: #eceeea;
+  color: #50635c;
+}
+.history li.not_done strong {
+  color: #7c311b;
+}
+.history li.completed strong {
+  color: #50635c;
 }
 @media (max-width: 600px) {
   main {

@@ -7,12 +7,15 @@ license = "MIT"
 
 [features]
 bundled-ui = ["dep:rust-embed", "dep:mime_guess"]
+# Test-only: exposes an unauthenticated POST /test/clock. Never enable in releases.
+test-clock = []
 
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", features = ["json", "query"] }
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
 mime_guess = { version = "2", optional = true }
 openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
 rand = "0.8"

@@ -1,4 +1,4 @@
-# Running Task Outpost v0.1
+# Running Task Outpost
 
 The deployment is a Rust web server with a bundled React UI and SQLite storage.
 Separate Android and WinUI apps connect to it; see [native app setup](native-apps.md).
@@ -140,9 +140,16 @@ unauthenticated admin-reset route.
 
 ## Storage, backup, and upgrades
 
-Task creation/completion timestamps are UTC; the UI formats them locally.
-There are no due dates, schedules, labels, or recurrence in this version.
-Completing an already-completed task keeps its original completion timestamp.
+Creation/completion instants are UTC; the UI formats them locally. Due dates are
+calendar dates evaluated in each user's confirmed IANA timezone, not the server
+timezone. Completing an already-completed occurrence keeps its original
+completion timestamp. Labels, schedule edits, API keys, and MCP are not available yet.
+
+**Upgrading from v0.1:** migration `0003_scheduling` replaces the `tasks` table
+with task definitions and occurrences. Existing tasks keep their IDs, titles, and
+timestamps and appear as undated occurrences. Back up the data directory first;
+an older binary cannot open the migrated database. Each user must confirm a
+timezone before dated tasks can be created or shown.
 
 Keep a separate protected backup of the JSON config. For a simple consistent
 database backup, stop the app and copy the **whole** data directory or take a

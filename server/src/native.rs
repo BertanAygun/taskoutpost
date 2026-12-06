@@ -85,8 +85,9 @@ pub async fn start(
         .fetch_one(&mut *tx)
         .await?;
     if count >= 1000 {
-        return Err(AppError(
+        return Err(AppError::new(
             StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
             "Too many sign-in requests; try later",
         ));
     }

@@ -420,7 +420,12 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
-                        display_name: string;
+                        display_name?: string;
+                        /**
+                         * @description IANA timezone, for example Europe/Istanbul
+                         * @example Europe/Istanbul
+                         */
+                        timezone?: string;
                     };
                 };
             };
@@ -521,35 +526,21 @@ export interface paths {
         };
         trace?: never;
     };
-    "/api/v1/tasks": {
+    "/api/v1/task-previews": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get: {
-            parameters: {
-                query?: never;
-                header?: never;
-                path?: never;
-                cookie?: never;
-            };
-            requestBody?: never;
-            responses: {
-                /** @description Current user's pending and completed tasks, newest first */
-                200: {
-                    headers: {
-                        [name: string]: unknown;
-                    };
-                    content: {
-                        "application/json": components["schemas"]["Task"][];
-                    };
-                };
-                401: components["responses"]["Unauthorized"];
-            };
-        };
+        get?: never;
         put?: never;
+        /**
+         * @description Parses entry text deterministically into a typed preview. Nothing is saved.
+         *     Supported trailing clauses: "every [N] day|week|month|year(s)" (fixed),
+         *     "every! [N] ..." (after completion), "today", "tomorrow", "YYYY-MM-DD",
+         *     optionally preceded by "on" or "starting". A leading double-quoted title is literal.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -563,23 +554,24 @@ export interface paths {
             requestBody: {
                 content: {
                     "application/json": {
-                        title: string;
+                        text: string;
                     };
                 };
             };
             responses: {
-                /** @description Created task */
-                201: {
+                /** @description Preview to confirm before creation */
+                200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["Task"];
+                        "application/json": components["schemas"]["Preview"];
                     };
                 };
                 400: components["responses"]["Invalid"];
                 401: components["responses"]["Unauthorized"];
                 403: components["responses"]["Forbidden"];
+                409: components["responses"]["Conflict"];
             };
         };
         delete?: never;
@@ -588,7 +580,143 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/tasks/{id}/complete": {
+    "/api/v1/task-definitions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Creates a confirmed task and its first occurrence. Replays with the same key and body return the same resource. */
+        post: {
+            parameters: {
+                query?: never;
+                header: {
+                    /** @description Required with cookie authentication; omit for native bearer authentication */
+                    "X-CSRF-Token"?: components["parameters"]["Csrf"];
+                    "Idempotency-Key": string;
+                };
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["NewDefinition"];
+                };
+            };
+            responses: {
+                /** @description Created, or replayed, task definition and first occurrence */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Created"];
+                    };
+                };
+                400: components["responses"]["Invalid"];
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                409: components["responses"]["Conflict"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/occurrences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * @description Lists the current user's occurrences after bringing fixed schedules up to date.
+         *     Dated views are empty until the user confirms a timezone.
+         */
+        get: {
+            parameters: {
+                query: {
+                    view: "today" | "overdue" | "upcoming" | "history" | "undated";
+                    /** @description History only; newest items first */
+                    limit?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Occurrences in the requested view */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["OccurrenceList"];
+                    };
+                };
+                400: components["responses"]["Invalid"];
+                401: components["responses"]["Unauthorized"];
+                503: components["responses"]["Unavailable"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/occurrences/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: components["parameters"]["Id"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Occurrence */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Occurrence"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                404: components["responses"]["NotFound"];
+                503: components["responses"]["Unavailable"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/occurrences/{id}/complete": {
         parameters: {
             query?: never;
             header?: never;
@@ -599,6 +727,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /**
+         * @description Completes a due pending occurrence. Repeats return the first result. Completing an
+         *     "every!" occurrence creates exactly one next occurrence.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -613,18 +745,20 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Completed task; repeats preserve the original completion timestamp */
+                /** @description Completed occurrence and the next occurrence or date, if any */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": components["schemas"]["Task"];
+                        "application/json": components["schemas"]["Completion"];
                     };
                 };
                 401: components["responses"]["Unauthorized"];
                 403: components["responses"]["Forbidden"];
                 404: components["responses"]["NotFound"];
+                409: components["responses"]["Conflict"];
+                503: components["responses"]["Unavailable"];
             };
         };
         delete?: never;
@@ -672,15 +806,105 @@ export interface components {
             status: components["schemas"]["AccountStatus"];
             /** Format: date-time */
             created_at: string;
+            /** @description Confirmed IANA timezone; null until the user confirms one */
+            timezone: string | null;
         };
-        Task: {
+        /** @enum {string} */
+        Unit: "day" | "week" | "month" | "year";
+        Recurrence: {
+            /**
+             * @description fixed is "every"; after_completion is "every!"
+             * @enum {string}
+             */
+            mode: "fixed" | "after_completion";
+            interval: {
+                count: number;
+                unit: components["schemas"]["Unit"];
+            };
+        };
+        Preview: {
+            title: string;
+            /** Format: date */
+            due_date: string;
+            recurrence: components["schemas"]["Recurrence"] | null;
+            timezone: string;
+            /** Format: date */
+            today: string;
+            warnings: "due_date_defaulted_to_today"[];
+            /** @description Up to five scheduled dates; conditional dates depend on completion */
+            dates: {
+                /** Format: date */
+                date: string;
+                conditional: boolean;
+            }[];
+        };
+        NewDefinition: {
+            title: string;
+            /**
+             * Format: date
+             * @description Today or later in the user's timezone
+             */
+            due_date: string;
+            /** @description Must equal the profile timezone shown in the preview */
+            timezone: string;
+            recurrence: components["schemas"]["Recurrence"] | null;
+        };
+        Definition: {
             /** Format: uuid */
             id: string;
             title: string;
             /** Format: date-time */
             created_at: string;
+            timezone: string | null;
+            recurrence: components["schemas"]["Recurrence"] | null;
+        };
+        Created: {
+            definition: components["schemas"]["Definition"];
+            occurrence: components["schemas"]["Occurrence"];
+        };
+        /** @enum {string} */
+        OccurrenceStatus: "pending" | "completed" | "not_done" | "cancelled";
+        Occurrence: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            definition_id: string;
+            /** Format: uuid */
+            revision_id: string;
+            /** @description Title when this occurrence was created */
+            title: string;
+            /**
+             * Format: date
+             * @description Calendar date; null only for tasks migrated from v0.1
+             */
+            due_date: string | null;
+            status: components["schemas"]["OccurrenceStatus"];
+            /** Format: date-time */
+            created_at: string;
             /** Format: date-time */
             completed_at: string | null;
+            /** Format: date-time */
+            closed_at: string | null;
+            /** @enum {string|null} */
+            closure_reason: "completed" | "superseded" | "cancelled" | null;
+            recurrence: components["schemas"]["Recurrence"] | null;
+        };
+        OccurrenceList: {
+            items: components["schemas"]["Occurrence"][];
+            /** Format: date */
+            today: string | null;
+            timezone: string | null;
+            /** Format: date-time */
+            as_of: string;
+        };
+        Completion: {
+            occurrence: components["schemas"]["Occurrence"];
+            next_occurrence: components["schemas"]["Occurrence"] | null;
+            /**
+             * Format: date
+             * @description Next scheduled date, including fixed dates created on that day
+             */
+            next_due_date: string | null;
         };
         Me: {
             user: components["schemas"]["User"];
@@ -691,7 +915,10 @@ export interface components {
             provider_name: string;
         };
         Error: {
+            /** @description Message suitable for display */
             error: string;
+            /** @description Stable machine-readable code */
+            code: string;
         };
     };
     responses: {
@@ -734,6 +961,25 @@ export interface components {
         /** @description Resource not found or belongs to another user */
         NotFound: {
             headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description timezone_required, timezone_changed, idempotency_conflict, occurrence_closed, or not_active */
+        Conflict: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["Error"];
+            };
+        };
+        /** @description schedule_catch_up or schedule_error; retry after the Retry-After seconds */
+        Unavailable: {
+            headers: {
+                "Retry-After"?: number;
                 [name: string]: unknown;
             };
             content: {

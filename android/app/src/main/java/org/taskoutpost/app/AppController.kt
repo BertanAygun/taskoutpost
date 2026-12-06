@@ -1,5 +1,6 @@
 package org.taskoutpost.app
 
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -28,7 +29,14 @@ enum class Tab {
 data class ScreenState(
     val server: String = "",
     val user: User? = null,
-    val tasks: List<TaskItem> = emptyList(),
+    val overdue: List<Occurrence> = emptyList(),
+    val today: List<Occurrence> = emptyList(),
+    val upcoming: List<Occurrence> = emptyList(),
+    val undated: List<Occurrence> = emptyList(),
+    val history: List<Occurrence> = emptyList(),
+    val todayDate: String? = null,
+    val entry: String = "",
+    val preview: TaskPreview? = null,
     val users: List<User> = emptyList(),
     val tab: Tab = Tab.TASKS,
     val busy: Boolean = false,
@@ -49,6 +57,8 @@ class AppController(
     private var api: OutpostApi? = null
     private var signIn: Job? = null
     private var operationId = 0
+    // Reused when retrying the same confirmed preview so a lost response cannot duplicate it.
+    private var idempotencyKey: String? = null
 
     fun server(value: String) {
         mutable.value = state.value.copy(server = value)
@@ -100,9 +110,20 @@ class AppController(
     private suspend fun load() {
         val client = checkNotNull(api)
         val user = client.me()
-        val tasks = client.tasks()
+        val lists = OccurrenceView.entries.associateWith { client.occurrences(it) }
         val users = if (user.role == Role.ADMIN) client.users() else emptyList()
-        mutable.value = state.value.copy(user = user, tasks = tasks, users = users)
+        fun items(view: OccurrenceView) = lists[view]?.items.orEmpty()
+        mutable.value =
+            state.value.copy(
+                user = user,
+                overdue = items(OccurrenceView.OVERDUE),
+                today = items(OccurrenceView.TODAY),
+                upcoming = items(OccurrenceView.UPCOMING),
+                undated = items(OccurrenceView.UNDATED),
+                history = items(OccurrenceView.HISTORY),
+                todayDate = lists[OccurrenceView.TODAY]?.today,
+                users = users,
+            )
     }
 
     fun restore(): Job = operation {
@@ -158,14 +179,53 @@ class AppController(
 
     fun refresh(): Job = operation { load() }
 
-    fun add(title: String): Job = operation {
-        checkNotNull(api).add(title.trim())
+    fun entry(value: String) {
+        if (value == state.value.entry) return
+        idempotencyKey = null
+        mutable.value = state.value.copy(entry = value, preview = null)
+    }
+
+    fun preview(): Job = operation {
+        val text = state.value.entry.trim()
+        val preview = checkNotNull(api).preview(text)
+        idempotencyKey = null
+        if (state.value.entry.trim() == text) {
+            mutable.value = state.value.copy(preview = preview)
+        }
+    }
+
+    fun cancelPreview() {
+        idempotencyKey = null
+        mutable.value = state.value.copy(preview = null)
+    }
+
+    fun confirm(): Job = operation {
+        val preview = checkNotNull(state.value.preview)
+        val key = idempotencyKey ?: UUID.randomUUID().toString().also { idempotencyKey = it }
+        try {
+            checkNotNull(api).createDefinition(preview, key)
+        } catch (error: ApiException) {
+            if (error.code == "timezone_changed") cancelPreview()
+            throw error
+        }
+        idempotencyKey = null
+        mutable.value = state.value.copy(entry = "", preview = null)
         load()
+        mutable.value = state.value.copy(notice = "Task added.")
     }
 
     fun complete(id: String): Job = operation {
-        checkNotNull(api).complete(id)
+        val result = checkNotNull(api).complete(id)
         load()
+        mutable.value =
+            state.value.copy(notice = result.nextDueDate?.let { "Next: $it" } ?: "Completed.")
+    }
+
+    fun timezone(zone: String): Job = operation {
+        checkNotNull(api).updateTimezone(zone.trim())
+        cancelPreview()
+        load()
+        mutable.value = state.value.copy(notice = "Timezone saved.")
     }
 
     fun profile(name: String): Job = operation {

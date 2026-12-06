@@ -39,15 +39,106 @@ data class User(
     val role: Role,
     val status: AccountStatus,
     @SerialName("created_at") val createdAt: String,
+    val timezone: String? = null,
 )
 
 @Serializable
-data class TaskItem(
+enum class RecurrenceMode {
+    @SerialName("fixed") FIXED,
+    @SerialName("after_completion") AFTER_COMPLETION,
+}
+
+@Serializable
+enum class IntervalUnit {
+    @SerialName("day") DAY,
+    @SerialName("week") WEEK,
+    @SerialName("month") MONTH,
+    @SerialName("year") YEAR,
+}
+
+@Serializable data class Interval(val count: Int, val unit: IntervalUnit)
+
+@Serializable data class Recurrence(val mode: RecurrenceMode, val interval: Interval)
+
+fun Recurrence.label(): String {
+    val unit = interval.unit.name.lowercase()
+    val every = if (interval.count == 1) unit else "${interval.count} ${unit}s"
+    return when (mode) {
+        RecurrenceMode.FIXED -> "Every $every"
+        RecurrenceMode.AFTER_COMPLETION -> "Every! $every (after completion)"
+    }
+}
+
+@Serializable
+enum class OccurrenceStatus {
+    @SerialName("pending") PENDING,
+    @SerialName("completed") COMPLETED,
+    @SerialName("not_done") NOT_DONE,
+    @SerialName("cancelled") CANCELLED,
+}
+
+@Serializable
+data class Occurrence(
     val id: String,
+    @SerialName("definition_id") val definitionId: String,
+    @SerialName("revision_id") val revisionId: String,
     val title: String,
+    @SerialName("due_date") val dueDate: String? = null,
+    val status: OccurrenceStatus,
     @SerialName("created_at") val createdAt: String,
-    @SerialName("completed_at") val completedAt: String?,
+    @SerialName("completed_at") val completedAt: String? = null,
+    @SerialName("closed_at") val closedAt: String? = null,
+    @SerialName("closure_reason") val closureReason: String? = null,
+    val recurrence: Recurrence? = null,
 )
+
+@Serializable data class PreviewDate(val date: String, val conditional: Boolean)
+
+@Serializable
+data class TaskPreview(
+    val title: String,
+    @SerialName("due_date") val dueDate: String,
+    val recurrence: Recurrence? = null,
+    val timezone: String,
+    val today: String,
+    val warnings: List<String> = emptyList(),
+    val dates: List<PreviewDate> = emptyList(),
+)
+
+@Serializable
+data class NewDefinition(
+    val title: String,
+    @SerialName("due_date") val dueDate: String,
+    val timezone: String,
+    val recurrence: Recurrence?,
+)
+
+@Serializable data class Created(val occurrence: Occurrence)
+
+@Serializable
+data class Completion(
+    val occurrence: Occurrence,
+    @SerialName("next_occurrence") val nextOccurrence: Occurrence? = null,
+    @SerialName("next_due_date") val nextDueDate: String? = null,
+)
+
+@Serializable
+data class OccurrenceList(
+    val items: List<Occurrence>,
+    val today: String? = null,
+    val timezone: String? = null,
+    @SerialName("as_of") val asOf: String,
+)
+
+enum class OccurrenceView(val query: String) {
+    OVERDUE("overdue"),
+    TODAY("today"),
+    UPCOMING("upcoming"),
+    UNDATED("undated"),
+    HISTORY("history"),
+}
+
+@Serializable private data class ErrorBody(val error: String? = null, val code: String? = null)
 
 @Serializable data class Me(val user: User)
 
@@ -63,7 +154,7 @@ data class NativeStart(
 @Serializable
 data class Credential(val token: String, @SerialName("expires_at") val expiresAt: Long)
 
-class ApiException(val status: Int, message: String) : Exception(message)
+class ApiException(val status: Int, message: String, val code: String? = null) : Exception(message)
 
 object ServerAddress {
     fun parse(input: String, allowLoopback: Boolean): String {
@@ -125,11 +216,15 @@ interface OutpostApi {
 
     suspend fun me(): User
 
-    suspend fun tasks(): List<TaskItem>
+    suspend fun updateTimezone(timezone: String): User
 
-    suspend fun add(title: String): TaskItem
+    suspend fun preview(text: String): TaskPreview
 
-    suspend fun complete(id: String): TaskItem
+    suspend fun createDefinition(preview: TaskPreview, idempotencyKey: String): Created
+
+    suspend fun occurrences(view: OccurrenceView): OccurrenceList
+
+    suspend fun complete(id: String): Completion
 
     suspend fun profile(name: String): User
 
@@ -152,22 +247,27 @@ class HttpOutpostApi(private val server: String) : OutpostApi {
             .callTimeout(20, TimeUnit.SECONDS)
             .build()
 
-    private suspend fun call(method: String, path: String, payload: String? = null): String? =
+    private suspend fun call(
+        method: String,
+        path: String,
+        payload: String? = null,
+        headers: Map<String, String> = emptyMap(),
+    ): String? =
         withContext(Dispatchers.IO) {
             val body =
                 if (method == "GET") null
                 else (payload ?: "{}").toRequestBody("application/json".toMediaType())
             val request = Request.Builder().url(server + path).method(method, body)
             token?.let { request.header("Authorization", "Bearer $it") }
+            headers.forEach { (name, value) -> request.header(name, value) }
             client.newCall(request.build()).execute().use { response ->
                 val text = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    val message =
-                        runCatching { json.decodeFromString<Map<String, String>>(text)["error"] }
-                            .getOrNull()
+                    val error = runCatching { json.decodeFromString<ErrorBody>(text) }.getOrNull()
                     throw ApiException(
                         response.code,
-                        message ?: "Request failed (${response.code}). Please retry.",
+                        error?.error ?: "Request failed (${response.code}). Please retry.",
+                        error?.code,
                     )
                 }
                 if (response.code == 202 || response.code == 204) null else text
@@ -196,14 +296,34 @@ class HttpOutpostApi(private val server: String) : OutpostApi {
 
     override suspend fun me(): User = json.decodeFromString<Me>(call("GET", "/api/v1/me")!!).user
 
-    override suspend fun tasks(): List<TaskItem> =
-        json.decodeFromString(call("GET", "/api/v1/tasks")!!)
+    override suspend fun updateTimezone(timezone: String): User =
+        json.decodeFromString(call("PATCH", "/api/v1/me", payload("timezone" to timezone))!!)
 
-    override suspend fun add(title: String): TaskItem =
-        json.decodeFromString(call("POST", "/api/v1/tasks", payload("title" to title))!!)
+    override suspend fun preview(text: String): TaskPreview =
+        json.decodeFromString(call("POST", "/api/v1/task-previews", payload("text" to text))!!)
 
-    override suspend fun complete(id: String): TaskItem =
-        json.decodeFromString(call("POST", "/api/v1/tasks/$id/complete")!!)
+    override suspend fun createDefinition(preview: TaskPreview, idempotencyKey: String): Created =
+        json.decodeFromString(
+            call(
+                "POST",
+                "/api/v1/task-definitions",
+                json.encodeToString(
+                    NewDefinition(
+                        preview.title,
+                        preview.dueDate,
+                        preview.timezone,
+                        preview.recurrence,
+                    )
+                ),
+                mapOf("Idempotency-Key" to idempotencyKey),
+            )!!
+        )
+
+    override suspend fun occurrences(view: OccurrenceView): OccurrenceList =
+        json.decodeFromString(call("GET", "/api/v1/occurrences?view=${view.query}")!!)
+
+    override suspend fun complete(id: String): Completion =
+        json.decodeFromString(call("POST", "/api/v1/occurrences/$id/complete")!!)
 
     override suspend fun profile(name: String): User =
         json.decodeFromString(call("PATCH", "/api/v1/me", payload("display_name" to name))!!)
