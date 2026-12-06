@@ -48,6 +48,7 @@ private class MemoryStore(var token: String?) : CredentialStore {
 private class FakeApi : OutpostApi {
     override var token: String? = null
     val keys = mutableListOf<String>()
+    val createErrors = mutableListOf(ApiException(503, "Busy. Please retry.", "schedule_catch_up"))
     private val recurrence =
         Recurrence(RecurrenceMode.AFTER_COMPLETION, Interval(2, IntervalUnit.DAY))
     private val user =
@@ -92,7 +93,7 @@ private class FakeApi : OutpostApi {
 
     override suspend fun createDefinition(preview: TaskPreview, idempotencyKey: String): Created {
         keys += idempotencyKey
-        if (keys.size == 1) throw ApiException(503, "Busy. Please retry.", "schedule_catch_up")
+        if (createErrors.isNotEmpty()) throw createErrors.removeAt(0)
         return Created(occurrence)
     }
 
@@ -365,5 +366,17 @@ class ApiTest {
         assertNotEquals(api.keys[0], api.keys[2])
         controller.complete("occ-1").join()
         assertEquals("Next: 2027-03-12", controller.state.value.notice)
+        api.createErrors += ApiException(409, "Preview again.", "timezone_changed")
+        controller.entry("Pay bill today")
+        controller.preview().join()
+        controller.confirm().join()
+        assertEquals("Preview again.", controller.state.value.error)
+        assertNull(controller.state.value.preview)
+        assertEquals("Pay bill today", controller.state.value.entry)
+        controller.preview().join()
+        controller.confirm().join()
+        assertNull(controller.state.value.error)
+        assertEquals(5, api.keys.size)
+        assertNotEquals(api.keys[3], api.keys[4])
     }
 }

@@ -15,6 +15,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicReference
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -33,6 +34,7 @@ class NativeJourneyTest {
                 require(it.isNotBlank()) { "Run through tests/native/run.mjs android" }
             }
         val today = requireNotNull(args.getString("today")).also { require(it.isNotBlank()) }
+        val tomorrow = LocalDate.parse(today).plusDays(1).toString()
         val next = LocalDate.parse(today).plusDays(2).toString()
         val store =
             SecureCredentials(ApplicationProvider.getApplicationContext(), "outpost-ui-test")
@@ -72,17 +74,41 @@ class NativeJourneyTest {
         compose.waitUntil(20_000) {
             controller.state.value.user?.timezone != null && !controller.state.value.busy
         }
-        compose.onNodeWithText("What needs doing?").performTextInput("Water plants every! 2 days")
-        compose.onNodeWithText("Preview").performClick()
-        compose.waitUntil(20_000) {
-            controller.state.value.preview != null && !controller.state.value.busy
+        fun preview(text: String, label: String) {
+            compose.onNodeWithText("What needs doing?").performTextInput(text)
+            compose.onNodeWithText("Preview").performClick()
+            compose.waitUntil(20_000) {
+                controller.state.value.preview != null && !controller.state.value.busy
+            }
+            assertEquals(today, controller.state.value.preview?.dueDate)
+            compose.onNodeWithText(label).assertExists()
         }
-        assertEquals(today, controller.state.value.preview?.dueDate)
-        compose.onNodeWithText("Every! 2 days (after completion)").assertExists()
-        compose.onNodeWithText("Confirm").performClick()
-        compose.waitUntil(20_000) {
-            controller.state.value.today.size == 1 && !controller.state.value.busy
+        fun confirm(count: Int) {
+            compose.onNodeWithText("Confirm").performClick()
+            compose.waitUntil(20_000) {
+                controller.state.value.today.size == count &&
+                    controller.state.value.preview == null &&
+                    !controller.state.value.busy
+            }
         }
+        val jsonType = "application/json".toMediaType()
+        fun setClock(now: String) {
+            http
+                .newCall(
+                    Request.Builder()
+                        .url("$server/test/clock")
+                        .post("""{"now":"$now"}""".toRequestBody(jsonType))
+                        .build()
+                )
+                .execute()
+                .use { assertEquals(204, it.code) }
+        }
+        preview("Water plants every! 2 days", "Every! 2 days (after completion)")
+        confirm(1)
+        preview("Pay bill today", "Does not repeat")
+        confirm(2)
+        preview("Take vitamins every 1 day", "Every day")
+        confirm(3)
         val tasks = compose.onNodeWithTag("tasks-list")
         tasks.performScrollToNode(hasText("Complete Water plants"))
         compose.onNodeWithText("Complete Water plants").performClick()
@@ -91,10 +117,39 @@ class NativeJourneyTest {
                 !controller.state.value.busy
         }
         compose.onNodeWithText("Next: $next").assertExists()
-        assertEquals(next, controller.state.value.upcoming.single().dueDate)
-        assertTrue(controller.state.value.today.isEmpty())
+        assertEquals(
+            next,
+            controller.state.value.upcoming.single { it.title == "Water plants" }.dueDate,
+        )
+        assertTrue(controller.state.value.today.none { it.title == "Water plants" })
         tasks.performScrollToNode(hasText("Completed: ", substring = true))
         compose.onNodeWithText("Completed: ", substring = true).assertExists()
+        setClock("${tomorrow}T12:00:00Z")
+        compose.onNodeWithText("Refresh").performClick()
+        compose.waitUntil(20_000) {
+            controller.state.value.todayDate == tomorrow && !controller.state.value.busy
+        }
+        assertNull(controller.state.value.error)
+        val overdue = controller.state.value.overdue.single()
+        assertEquals("Pay bill", overdue.title)
+        assertEquals(today, overdue.dueDate)
+        assertTrue(
+            controller.state.value.history.any {
+                it.title == "Take vitamins" &&
+                    it.dueDate == today &&
+                    it.status == OccurrenceStatus.NOT_DONE
+            }
+        )
+        val vitamins = controller.state.value.today.single()
+        assertEquals("Take vitamins", vitamins.title)
+        assertEquals(tomorrow, vitamins.dueDate)
+        tasks.performScrollToNode(hasText("Complete Pay bill"))
+        compose.onNodeWithText("Complete Pay bill").assertExists()
+        tasks.performScrollToNode(hasText("Complete Take vitamins"))
+        compose.onNodeWithText("Complete Take vitamins").assertExists()
+        tasks.performScrollToNode(hasText("Not done"))
+        compose.onNodeWithText("Not done").assertExists()
+        setClock("${today}T12:00:00Z")
         compose.onNodeWithText("Profile", useUnmergedTree = true).performClick()
         compose.onNodeWithText("Display name").performTextClearance()
         compose.onNodeWithText("Display name").performTextInput("Android Admin")

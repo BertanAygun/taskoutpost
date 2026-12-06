@@ -38,6 +38,13 @@ public sealed class NativeJourneyTests
         button.Patterns.Invoke.Pattern.Invoke();
     }
 
+    private static void SetText(Window window, string id, string text)
+    {
+        var box = Find(window, id);
+        Wait(() => box.IsEnabled, $"App element {id} stayed disabled");
+        box.AsTextBox().Text = text;
+    }
+
     private static void InvokeName(Window window, string name)
     {
         AutomationElement? button = null;
@@ -47,6 +54,26 @@ public sealed class NativeJourneyTests
 
     private static bool HasText(AutomationElement parent, string text) =>
         parent.FindAllDescendants().Any(element => element.Properties.Name.ValueOrDefault?.Contains(text, StringComparison.Ordinal) == true);
+
+    private static bool HasItem(AutomationElement list, params string[] texts) =>
+        list.FindAllChildren().Any(item => texts.All(text => HasText(item, text)));
+
+    private static void AddTask(Window window, string text, string title, string recurrence)
+    {
+        SetText(window, "TaskText", text);
+        Invoke(window, "PreviewTask");
+        Wait(() => Find(window, "PreviewTitle").Name == $"Title: {title}", $"Preview for {title} was not shown");
+        Assert.Equal(recurrence, Find(window, "PreviewRecurrence").Name);
+        Invoke(window, "ConfirmTask");
+        Wait(() => HasText(Find(window, "TodayList"), title), $"{title} did not appear in Today");
+    }
+
+    private static async Task SetClockAsync(HttpClient http, string server, DateOnly date)
+    {
+        using var content = new StringContent($$"""{"now":"{{date:yyyy-MM-dd}}T12:00:00Z"}""", System.Text.Encoding.UTF8, "application/json");
+        using var response = await http.PostAsync($"{server}/test/clock", content);
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+    }
 
     private static void Tab(Window window, string id) => Find(window, id).Patterns.SelectionItem.Pattern.Select();
 
@@ -81,7 +108,7 @@ public sealed class NativeJourneyTests
             var next = today.AddDays(2).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             Wait(() => !string.IsNullOrEmpty(Find(window, "TimezoneInput").AsTextBox().Text), "Device timezone was not proposed");
             Invoke(window, "ConfirmTimezone");
-            Find(window, "TaskText").AsTextBox().Text = "Water plants every! 2 days";
+            SetText(window, "TaskText", "Water plants every! 2 days");
             Invoke(window, "PreviewTask");
             Wait(() => Find(window, "PreviewTitle").Name == "Title: Water plants", "Preview title was not shown");
             Assert.StartsWith($"Due: {today:yyyy-MM-dd}", Find(window, "PreviewDue").Name, StringComparison.Ordinal);
@@ -93,8 +120,21 @@ public sealed class NativeJourneyTests
             Wait(() => HasText(Find(window, "HistoryList"), "Water plants") && HasText(Find(window, "HistoryList"), "Completed: "),
                 "Completed occurrence did not appear in History");
             Wait(() => HasText(Find(window, "UpcomingList"), $"Due: {next}"), "Next occurrence did not appear in Upcoming");
+            AddTask(window, "Take vitamins every 1 day", "Take vitamins", "Every day");
+            AddTask(window, "Pay bill today", "Pay bill", "Does not repeat");
+            var tomorrow = today.AddDays(1);
+            await SetClockAsync(http, server, tomorrow);
+            Invoke(window, "Refresh");
+            Wait(() => HasItem(Find(window, "HistoryList"), "Take vitamins", "Not done", $"Due: {today:yyyy-MM-dd}"),
+                "Missed fixed occurrence was not closed as Not done in History");
+            Wait(() => HasItem(Find(window, "TodayList"), "Take vitamins", $"Due: {tomorrow:yyyy-MM-dd}"), "Next fixed occurrence did not appear in Today");
+            Wait(() => HasItem(Find(window, "OverdueList"), "Pay bill", $"Due: {today:yyyy-MM-dd}"), "Unfinished one-off task did not appear in Overdue");
+            Wait(() => HasItem(Find(window, "UpcomingList"), "Water plants", $"Due: {next}"), "Completion-based successor moved before its due date");
+            await SetClockAsync(http, server, today);
+            Invoke(window, "Refresh");
+            Wait(() => !HasText(Find(window, "OverdueList"), "Pay bill"), "Clock reset was not reflected");
             Tab(window, "ProfileTab");
-            Find(window, "DisplayName").AsTextBox().Text = "Windows Admin";
+            SetText(window, "DisplayName", "Windows Admin");
             Invoke(window, "SaveProfile");
             Wait(() => Find(window, "Identity").Name.Contains("Windows Admin", StringComparison.Ordinal), "Profile was not saved");
             application.Close();

@@ -20,6 +20,10 @@ interface CredentialStore {
     fun saveServer(server: String)
 }
 
+// Create errors after which the preview is stale and the user must preview again.
+private val PREVIEW_RESET_CODES =
+    setOf("idempotency_conflict", "timezone_changed", "timezone_required", "due_date_in_past")
+
 enum class Tab {
     TASKS,
     PROFILE,
@@ -205,7 +209,7 @@ class AppController(
         try {
             checkNotNull(api).createDefinition(preview, key)
         } catch (error: ApiException) {
-            if (error.code == "timezone_changed") cancelPreview()
+            if (error.code in PREVIEW_RESET_CODES) cancelPreview()
             throw error
         }
         idempotencyKey = null

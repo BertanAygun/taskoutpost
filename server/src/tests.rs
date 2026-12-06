@@ -954,6 +954,82 @@ async fn completion_relative_schedules_wait_for_completion() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_completions_create_one_successor_and_cannot_revive_closed_work() {
+    let app = TestApp::new().await;
+    let admin = app.account("admin", true).await;
+    app.set_timezone(&admin, "UTC").await;
+    let auth = app.credentials(&admin).await;
+    app.at("2027-03-10T12:00:00Z");
+    let relative = app.add(&auth, "Water plants every! 2 days").await;
+    let fixed = app.add(&auth, "Stretch every day").await;
+    let attempt = |id: &Value| {
+        let path = format!("/api/v1/occurrences/{}/complete", id.as_str().expect("ID"));
+        let app = &app;
+        let auth = &auth;
+        async move {
+            let response = app.request("POST", &path, Some(auth), Value::Null).await;
+            (response.status(), body(response).await)
+        }
+    };
+
+    let first = &relative["occurrence"]["id"];
+    let results = tokio::join!(
+        attempt(first),
+        attempt(first),
+        attempt(first),
+        attempt(first),
+        attempt(first)
+    );
+    let results = [results.0, results.1, results.2, results.3, results.4];
+    let successor = &results[0].1["next_occurrence"]["id"];
+    for (status, result) in &results {
+        assert_eq!(*status, StatusCode::OK);
+        assert_eq!(result["next_occurrence"]["id"], *successor);
+    }
+    let (count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM task_occurrences WHERE definition_id = ?")
+            .bind(relative["definition"]["id"].as_str())
+            .fetch_one(&app.state.pool)
+            .await
+            .expect("count");
+    assert_eq!(count, 2);
+
+    // At the next fixed date, completion and reconciliation race; exactly one wins.
+    app.at("2027-03-11T00:00:00Z");
+    let missed = &fixed["occurrence"]["id"];
+    let (completed, listed) = tokio::join!(attempt(missed), app.view(&auth, "history"));
+    let (status, result) = completed;
+    let (final_status,): (String,) =
+        sqlx::query_as("SELECT status FROM task_occurrences WHERE id = ?")
+            .bind(missed.as_str())
+            .fetch_one(&app.state.pool)
+            .await
+            .expect("status");
+    if status == StatusCode::OK {
+        assert_eq!(result["occurrence"]["status"], "completed");
+        assert_eq!(final_status, "completed");
+    } else {
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(result["code"], "occurrence_closed");
+        assert_eq!(final_status, "not_done");
+    }
+    let history = listed["items"].as_array().expect("history");
+    assert!(
+        history
+            .iter()
+            .all(|item| item["id"] != *missed || item["status"] == final_status.as_str())
+    );
+    let (pending,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM task_occurrences WHERE definition_id = ? AND status = 'pending'",
+    )
+    .bind(fixed["definition"]["id"].as_str())
+    .fetch_one(&app.state.pool)
+    .await
+    .expect("pending");
+    assert_eq!(pending, 1);
+}
+
 #[tokio::test]
 async fn upgrade_preserves_v0_1_tasks_as_undated_occurrences() {
     let directory = tempfile::tempdir().expect("temporary database");

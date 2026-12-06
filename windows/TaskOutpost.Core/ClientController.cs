@@ -49,18 +49,21 @@ public sealed class ClientController(ICredentialStore credentials, string server
     {
         var client = api ?? throw new InvalidOperationException("Please sign in first.");
         var user = await client.MeAsync(cancellation);
-        Occurrences? occurrences = null;
+        // Undated (migrated v0.1) tasks and history do not depend on a timezone; dated views do.
+        Occurrence[] overdue = [], dueToday = [], upcoming = [];
+        DateOnly? date = null;
         if (user.Timezone is not null)
         {
             var today = await client.OccurrencesAsync(OccurrenceView.Today, cancellation);
-            occurrences = new Occurrences(
-                (await client.OccurrencesAsync(OccurrenceView.Overdue, cancellation)).Items,
-                today.Items,
-                (await client.OccurrencesAsync(OccurrenceView.Upcoming, cancellation)).Items,
-                (await client.OccurrencesAsync(OccurrenceView.Undated, cancellation)).Items,
-                (await client.OccurrencesAsync(OccurrenceView.History, cancellation)).Items,
-                today.Today);
+            overdue = (await client.OccurrencesAsync(OccurrenceView.Overdue, cancellation)).Items;
+            dueToday = today.Items;
+            upcoming = (await client.OccurrencesAsync(OccurrenceView.Upcoming, cancellation)).Items;
+            date = today.Today;
         }
+        var occurrences = new Occurrences(overdue, dueToday, upcoming,
+            (await client.OccurrencesAsync(OccurrenceView.Undated, cancellation)).Items,
+            (await client.OccurrencesAsync(OccurrenceView.History, cancellation)).Items,
+            date);
         var users = user.Role == Role.Admin ? await client.UsersAsync(cancellation) : [];
         Set(State with { User = user, Occurrences = occurrences, Users = users });
     }
@@ -136,6 +139,7 @@ public sealed class ClientController(ICredentialStore credentials, string server
 
     public void ClearPreview()
     {
+        previewKey = Guid.Empty;
         if (State.Preview is null) return;
         Set(State with { Preview = null });
     }
@@ -147,8 +151,9 @@ public sealed class ClientController(ICredentialStore credentials, string server
         {
             await api!.CreateDefinitionAsync(preview, previewKey, cancellation);
         }
-        catch (ApiException error) when (error.Code is "timezone_changed" or "timezone_required" or "due_date_in_past")
+        catch (ApiException error) when (error.Code is "idempotency_conflict" or "timezone_changed" or "timezone_required" or "due_date_in_past")
         {
+            previewKey = Guid.Empty;
             Set(State with { Preview = null });
             throw;
         }

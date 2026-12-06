@@ -54,8 +54,9 @@ match.
 
 ## Consequences and verification
 
-This proposal changes no runtime or applied migration. Implementation needs the
-replacement contract, a data-preserving migration, all three client updates, and
+ADR 13 implements the first slice of this design through migration `0003`, the
+replacement contract, and all three clients; the remaining items stay planned.
+Each later slice also updates the contract, migrations, and all three clients in
 a coordinated release. There is no old-client compatibility promise. Month/year
 behavior, legacy undated tasks, archive policy, edit boundaries, and catch-up
 failures are explicitly defined in the linked design.

@@ -112,32 +112,48 @@ public sealed class ApiTests
         Assert.NotEqual(keys[1], keys[2]);
     }
 
-    [Fact]
-    public async Task ErrorCodesAreParsedAndTimezoneChangesDropTheStalePreview()
+    [Theory]
+    [InlineData("timezone_changed")]
+    [InlineData("timezone_required")]
+    [InlineData("idempotency_conflict")]
+    [InlineData("due_date_in_past")]
+    public async Task ErrorCodesAreParsedAndStalePreviewsAreDroppedWithTheirKey(string code)
     {
+        var keys = new List<string>();
         using var handler = new ResponseHandler(request => request.RequestUri!.AbsolutePath switch
         {
             "/api/v1/me" => Json("""{"user":{"id":"u","display_name":"Admin","email":"a@example.test","role":"member","status":"active","created_at":"2027-01-01T00:00:00.000Z","timezone":"Europe/Istanbul"},"csrf_token":"x"}"""),
             "/api/v1/task-previews" => Json("""{"title":"Water plants","due_date":"2027-03-10","recurrence":null,"timezone":"Europe/Istanbul","today":"2027-03-10","warnings":[],"dates":[]}"""),
             "/api/v1/occurrences" => Json("""{"items":[],"today":"2027-03-10","timezone":"Europe/Istanbul","as_of":"2027-03-10T12:00:00.000Z"}"""),
-            _ => Json("""{"error":"Your timezone changed. Preview again.","code":"timezone_changed"}""", HttpStatusCode.Conflict),
+            _ => Reject(request),
         });
+        HttpResponseMessage Reject(HttpRequestMessage request)
+        {
+            keys.Add(request.Headers.GetValues("Idempotency-Key").Single());
+            return Json($$"""{"error":"Preview again.","code":"{{code}}"}""", HttpStatusCode.Conflict);
+        }
         using var api = new OutpostApi(new Uri("https://tasks.example.test"), handler);
         var error = await Assert.ThrowsAsync<ApiException>(() => api.CreateDefinitionAsync(SamplePreview, Guid.NewGuid(), CancellationToken.None));
         Assert.Equal(HttpStatusCode.Conflict, error.Status);
-        Assert.Equal("timezone_changed", error.Code);
-        Assert.Equal("Your timezone changed. Preview again.", error.Message);
+        Assert.Equal(code, error.Code);
+        Assert.Equal("Preview again.", error.Message);
 
         using var controller = new ClientController(new MemoryCredentials(), "https://tasks.example.test", uri => new OutpostApi(uri, handler));
         await controller.RestoreAsync();
         await controller.PreviewAsync("Water plants");
         await controller.ConfirmPreviewAsync();
         Assert.Null(controller.State.Preview);
-        Assert.Equal("Your timezone changed. Preview again.", controller.State.Error);
+        Assert.Equal("Preview again.", controller.State.Error);
+        await controller.ConfirmPreviewAsync();
+        Assert.Equal("Preview the task before confirming it.", controller.State.Error);
+        await controller.PreviewAsync("Water plants");
+        await controller.ConfirmPreviewAsync();
+        Assert.Equal(3, keys.Count);
+        Assert.NotEqual(keys[1], keys[2]);
     }
 
     [Fact]
-    public async Task ViewsAreRequestedAndSortedIntoSectionsOnlyAfterATimezoneIsConfirmed()
+    public async Task UndatedAndHistoryLoadWithoutATimezoneAndDatedViewsAfterConfirmation()
     {
         var requested = new List<string>();
         string? timezone = null;
@@ -154,13 +170,21 @@ public sealed class ApiTests
             if (request.RequestUri.AbsolutePath == "/api/v1/me")
                 return Json(request.Method == HttpMethod.Patch ? user : $$"""{"user":{{user}},"csrf_token":"x"}""");
             requested.Add(request.RequestUri.Query);
-            var items = request.RequestUri.Query == "?view=history" ? $"[{OccurrenceJson}]" : "[]";
+            var items = request.RequestUri.Query switch
+            {
+                "?view=history" => $"[{OccurrenceJson}]",
+                "?view=undated" => $"[{OccurrenceJson.Replace("\"2027-03-10\"", "null").Replace("\"status\":\"completed\"", "\"status\":\"pending\"")}]",
+                _ => "[]",
+            };
             return Json($$"""{"items":{{items}},"today":"2027-03-10","timezone":"America/Los_Angeles","as_of":"2027-03-10T12:00:00.000Z"}""");
         });
         using var controller = new ClientController(new MemoryCredentials(), "https://tasks.example.test", uri => new OutpostApi(uri, handler));
         await controller.RestoreAsync();
-        Assert.Empty(requested);
-        Assert.Null(controller.State.Occurrences);
+        Assert.Equal(["?view=undated", "?view=history"], requested);
+        Assert.Equal("No due date", Assert.Single(controller.State.Occurrences!.Undated).DueLabel);
+        Assert.Single(controller.State.Occurrences.History);
+        Assert.Empty(controller.State.Occurrences.Today);
+        requested.Clear();
         await controller.ConfirmTimezoneAsync(" America/Los_Angeles ");
         Assert.Equal("""{"timezone":"America/Los_Angeles"}""", patch);
         Assert.Equal(["?view=today", "?view=overdue", "?view=upcoming", "?view=undated", "?view=history"], requested);
