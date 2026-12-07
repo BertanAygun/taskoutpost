@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.printToString
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.espresso.Espresso
 import androidx.test.platform.app.InstrumentationRegistry
 import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicReference
@@ -82,6 +83,8 @@ class NativeJourneyTest {
             compose.waitUntil(20_000) {
                 controller.state.value.preview != null && !controller.state.value.busy
             }
+            // The keyboard animates the window; wait until it is gone before clicking.
+            Espresso.closeSoftKeyboard()
             assertEquals(today, controller.state.value.preview?.dueDate)
             runCatching { compose.onNodeWithTag("tasks-list").performScrollToNode(hasText(label)) }
                 .onFailure {
