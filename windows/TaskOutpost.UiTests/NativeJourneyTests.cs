@@ -62,7 +62,17 @@ public sealed class NativeJourneyTests
     {
         SetText(window, "TaskText", text);
         Invoke(window, "PreviewTask");
-        Wait(() => Find(window, "PreviewTitle").Name == $"Title: {title}", $"Preview for {title} was not shown");
+        try
+        {
+            Wait(() => window.FindFirstDescendant(cf => cf.ByAutomationId("PreviewTitle"))?.Name == $"Title: {title}", "");
+        }
+        catch (TimeoutException)
+        {
+            var message = window.FindFirstDescendant(cf => cf.ByAutomationId("Message"));
+            var shown = message?.FindAllDescendants().Select(element => element.Properties.Name.ValueOrDefault).Where(name => !string.IsNullOrEmpty(name));
+            throw new TimeoutException($"Preview for {title} was not shown. Entry: '{Find(window, "TaskText").AsTextBox().Text}', " +
+                $"preview: '{window.FindFirstDescendant(cf => cf.ByAutomationId("PreviewTitle"))?.Name}', message: '{string.Join(" | ", shown ?? [])}'");
+        }
         Assert.Equal(recurrence, Find(window, "PreviewRecurrence").Name);
         Invoke(window, "ConfirmTask");
         Wait(() => HasText(Find(window, "TodayList"), title), $"{title} did not appear in Today");
