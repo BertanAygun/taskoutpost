@@ -12,8 +12,13 @@ import org.junit.Test
 private const val RECURRENCE_JSON =
     """{"mode":"after_completion","interval":{"count":2,"unit":"day"}}"""
 
-private fun occurrenceJson(id: String, status: String, completedAt: String = "null") =
-    """{"id":"$id","definition_id":"def-1","revision_id":"rev-1","title":"Water plants","due_date":"2027-03-10","status":"$status","created_at":"2027-03-10T12:00:00.000Z","completed_at":$completedAt,"closed_at":null,"closure_reason":null,"recurrence":$RECURRENCE_JSON}"""
+private fun occurrenceJson(
+    id: String,
+    status: String,
+    completedAt: String = "null",
+    tags: String = "[]",
+) =
+    """{"id":"$id","definition_id":"def-1","revision_id":"rev-1","title":"Water plants","due_date":"2027-03-10","status":"$status","created_at":"2027-03-10T12:00:00.000Z","completed_at":$completedAt,"closed_at":null,"closure_reason":null,"recurrence":$RECURRENCE_JSON,"tags":$tags}"""
 
 private fun json(text: String): JsonElement = Json.parseToJsonElement(text)
 
@@ -48,6 +53,8 @@ private class MemoryStore(var token: String?) : CredentialStore {
 private class FakeApi : OutpostApi {
     override var token: String? = null
     val keys = mutableListOf<String>()
+    val created = mutableListOf<TaskPreview>()
+    val queries = mutableListOf<Pair<OccurrenceView, String?>>()
     val createErrors = mutableListOf(ApiException(503, "Busy. Please retry.", "schedule_catch_up"))
     private val recurrence =
         Recurrence(RecurrenceMode.AFTER_COMPLETION, Interval(2, IntervalUnit.DAY))
@@ -89,16 +96,23 @@ private class FakeApi : OutpostApi {
             timezone = "Europe/Istanbul",
             today = "2027-03-10",
             dates = listOf(PreviewDate("2027-03-10", false), PreviewDate("2027-03-12", true)),
+            tags = text.split(" ").filter { it.startsWith("#") }.map { it.drop(1).lowercase() },
         )
 
     override suspend fun createDefinition(preview: TaskPreview, idempotencyKey: String): Created {
         keys += idempotencyKey
+        created += preview
         if (createErrors.isNotEmpty()) throw createErrors.removeAt(0)
         return Created(occurrence)
     }
 
-    override suspend fun occurrences(view: OccurrenceView): OccurrenceList =
-        OccurrenceList(emptyList(), "2027-03-10", "Europe/Istanbul", "2027-03-10T12:00:00.000Z")
+    override suspend fun occurrences(view: OccurrenceView, tag: String?): OccurrenceList {
+        queries += view to tag
+        val items = if (tag == null || tag == "home") listOf(occurrence) else emptyList()
+        return OccurrenceList(items, "2027-03-10", "Europe/Istanbul", "2027-03-10T12:00:00.000Z")
+    }
+
+    override suspend fun tags(): List<TagSummary> = listOf(TagSummary("home", 1))
 
     override suspend fun complete(id: String): Completion =
         Completion(occurrence.copy(status = OccurrenceStatus.COMPLETED), null, "2027-03-12")
@@ -228,7 +242,7 @@ class ApiTest {
             server.enqueue(
                 MockResponse()
                     .setBody(
-                        """{"title":"Water plants","due_date":"2027-03-10","recurrence":$RECURRENCE_JSON,"timezone":"Europe/Istanbul","today":"2027-03-10","warnings":["due_date_defaulted_to_today"],"dates":[{"date":"2027-03-10","conditional":false},{"date":"2027-03-12","conditional":true}]}"""
+                        """{"title":"Water plants","due_date":"2027-03-10","recurrence":$RECURRENCE_JSON,"timezone":"Europe/Istanbul","today":"2027-03-10","warnings":["due_date_defaulted_to_today"],"dates":[{"date":"2027-03-10","conditional":false},{"date":"2027-03-12","conditional":true}],"tags":["home","garden"]}"""
                     )
             )
             val created =
@@ -236,7 +250,8 @@ class ApiTest {
             server.enqueue(MockResponse().setResponseCode(201).setBody(created))
             server.enqueue(MockResponse().setResponseCode(201).setBody(created))
             val api = testApi(server)
-            val preview = api.preview("Water plants every! 2 days")
+            val preview = api.preview("Water plants every! 2 days #home #garden")
+            assertEquals(listOf("home", "garden"), preview.tags)
             assertEquals("Every! 2 days (after completion)", preview.recurrence?.label())
             assertEquals(listOf(false, true), preview.dates.map { it.conditional })
             assertEquals(listOf("due_date_defaulted_to_today"), preview.warnings)
@@ -244,7 +259,7 @@ class ApiTest {
             assertEquals("POST", previewRequest.method)
             assertEquals("/api/v1/task-previews", previewRequest.path)
             assertEquals(
-                json("""{"text":"Water plants every! 2 days"}"""),
+                json("""{"text":"Water plants every! 2 days #home #garden"}"""),
                 json(previewRequest.body.readUtf8()),
             )
             val key = "5f0c6a8e-9b1d-4c2e-8f3a-7d6b5e4c3a21"
@@ -256,14 +271,14 @@ class ApiTest {
             assertEquals("Bearer test-native-credential", request.getHeader("Authorization"))
             assertEquals(
                 json(
-                    """{"title":"Water plants","due_date":"2027-03-10","timezone":"Europe/Istanbul","recurrence":$RECURRENCE_JSON}"""
+                    """{"title":"Water plants","due_date":"2027-03-10","timezone":"Europe/Istanbul","recurrence":$RECURRENCE_JSON,"tags":["home","garden"]}"""
                 ),
                 json(request.body.readUtf8()),
             )
-            api.createDefinition(preview.copy(recurrence = null), key)
+            api.createDefinition(preview.copy(recurrence = null, tags = emptyList()), key)
             assertEquals(
                 json(
-                    """{"title":"Water plants","due_date":"2027-03-10","timezone":"Europe/Istanbul","recurrence":null}"""
+                    """{"title":"Water plants","due_date":"2027-03-10","timezone":"Europe/Istanbul","recurrence":null,"tags":[]}"""
                 ),
                 json(server.takeRequest().body.readUtf8()),
             )
@@ -273,7 +288,8 @@ class ApiTest {
     @Test
     fun occurrenceViewsQueryByNameAndErrorsExposeStableCodes() = runTest {
         MockWebServer().use { server ->
-            val completed = occurrenceJson("occ-1", "completed", "\"2027-03-10T13:00:00.000Z\"")
+            val completed =
+                occurrenceJson("occ-1", "completed", "\"2027-03-10T13:00:00.000Z\"", """["home"]""")
             val missed = occurrenceJson("occ-2", "not_done")
             server.enqueue(
                 MockResponse()
@@ -306,6 +322,8 @@ class ApiTest {
             )
             assertEquals("2027-03-10T13:00:00.000Z", history.items[0].completedAt)
             assertNull(history.items[1].completedAt)
+            assertEquals(listOf("home"), history.items[0].tags)
+            assertEquals(emptyList<String>(), history.items[1].tags)
             assertEquals("2027-03-10", history.today)
             val required = apiError { api.preview("Water plants") }
             assertEquals(409, required.status)
@@ -378,5 +396,72 @@ class ApiTest {
         assertNull(controller.state.value.error)
         assertEquals(5, api.keys.size)
         assertNotEquals(api.keys[3], api.keys[4])
+    }
+
+    @Test
+    fun tagFilterIsEncodedAndTagListParses() = runTest {
+        MockWebServer().use { server ->
+            val list =
+                """{"items":[],"today":"2027-03-10","timezone":"Europe/Istanbul","as_of":"2027-03-10T12:00:00.000Z"}"""
+            server.enqueue(MockResponse().setBody(list))
+            server.enqueue(MockResponse().setBody(list))
+            server.enqueue(
+                MockResponse()
+                    .setBody(
+                        """{"items":[{"name":"garden","pending":0},{"name":"home","pending":2}]}"""
+                    )
+            )
+            val api = testApi(server)
+            api.occurrences(OccurrenceView.UPCOMING, "home")
+            assertEquals("/api/v1/occurrences?view=upcoming&tag=home", server.takeRequest().path)
+            api.occurrences(OccurrenceView.HISTORY, "café&x")
+            assertEquals(
+                "/api/v1/occurrences?view=history&tag=caf%C3%A9%26x",
+                server.takeRequest().path,
+            )
+            assertEquals(listOf(TagSummary("garden", 0), TagSummary("home", 2)), api.tags())
+            val request = server.takeRequest()
+            assertEquals("GET", request.method)
+            assertEquals("/api/v1/tags", request.path)
+        }
+    }
+
+    @Test
+    fun tagFilterIsSharedAcrossTabsAndClearsOnSignOut() = runTest {
+        val api = FakeApi()
+        api.createErrors.clear()
+        val store = MemoryStore("stored-test-credential")
+        val controller = AppController(this, store, false, "https://t.test") { api }
+        controller.restore().join()
+        assertEquals(Tab.TODAY, controller.state.value.tab)
+        assertEquals(listOf(TagSummary("home", 1)), controller.state.value.tags)
+        assertTrue(api.queries.all { it.second == null })
+        controller.entry("Water plants #Home")
+        controller.preview().join()
+        assertEquals(listOf("home"), controller.state.value.preview?.tags)
+        controller.confirm().join()
+        assertEquals(listOf("home"), api.created.single().tags)
+        api.queries.clear()
+        controller.tag("home").join()
+        assertEquals("home", controller.state.value.tagFilter)
+        assertEquals(OccurrenceView.entries.map { it to "home" }, api.queries)
+        controller.tab(Tab.UPCOMING)
+        controller.tab(Tab.HISTORY)
+        assertEquals("home", controller.state.value.tagFilter)
+        controller.tag("garden").join()
+        assertTrue(controller.state.value.today.isEmpty())
+        controller.tag(null).join()
+        assertNull(controller.state.value.tagFilter)
+        assertEquals(1, controller.state.value.today.size)
+        controller.tab(Tab.TODAY)
+        controller.openTag("home").join()
+        assertEquals(Tab.TAGS, controller.state.value.tab)
+        assertEquals("home", controller.state.value.tagFilter)
+        assertEquals("occ-1", controller.state.value.today.single().id)
+        controller.logout().join()
+        assertNull(controller.state.value.user)
+        assertNull(controller.state.value.tagFilter)
+        assertEquals(Tab.TODAY, controller.state.value.tab)
+        assertTrue(controller.state.value.tags.isEmpty())
     }
 }

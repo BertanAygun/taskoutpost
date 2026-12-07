@@ -21,3 +21,4 @@ Accepted records describe agreed designs, not implementation status. See the
 | [ADR 14](adr_14.md) | Accepted | Listed `TASKOUTPOST_*` environment variables (with `_FILE` secrets) override `config.json`; the default config file is optional. |
 | [ADR 15](adr_15.md) | Accepted | Every release migrates any earlier database directly without data loss; append-only pinned migrations, multi-version upgrade tests, stable config names. |
 | [ADR 16](adr_16.md) | Accepted | Startup/rejection/request diagnostics and a bounded in-memory log buffer read through `GET /log` with the bootstrap secret as a Bearer token. |
+| [ADR 17](adr_17.md) | Accepted | `#tag` entry with per-owner lowercase tags snapshotted on occurrences, a `tag` filter and tag list API, and Today/Upcoming/History/Tags tabs in every client. |

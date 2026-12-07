@@ -534,6 +534,7 @@ impl TestApp {
                     "due_date": preview["due_date"],
                     "timezone": preview["timezone"],
                     "recurrence": preview["recurrence"],
+                    "tags": preview["tags"],
                 }),
             )
             .await;
@@ -552,6 +553,28 @@ impl TestApp {
             .await;
         assert_eq!(response.status(), StatusCode::OK, "view {view}");
         body(response).await
+    }
+
+    async fn get(&self, credentials: &(String, String), path: &str) -> Response {
+        self.request("GET", path, Some(credentials), Value::Null)
+            .await
+    }
+
+    /// Titles in a view filtered by tag.
+    async fn tagged(&self, credentials: &(String, String), view: &str, tag: &str) -> Vec<String> {
+        let response = self
+            .get(
+                credentials,
+                &format!("/api/v1/occurrences?view={view}&tag={tag}"),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "view {view} tag {tag}");
+        body(response).await["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .map(|item| item["title"].as_str().expect("title").to_owned())
+            .collect()
     }
 
     async fn complete(&self, credentials: &(String, String), id: &Value) -> Value {
@@ -1052,6 +1075,165 @@ async fn concurrent_completions_create_one_successor_and_cannot_revive_closed_wo
     assert_eq!(pending, 1);
 }
 
+#[tokio::test]
+async fn tags_are_parsed_snapshotted_filtered_and_private() {
+    let app = TestApp::new().await;
+    let admin = app.account("admin", true).await;
+    let member = app.account("member", false).await;
+    sqlx::query("UPDATE users SET status = 'active' WHERE id = ?")
+        .bind(&member.id)
+        .execute(&app.state.pool)
+        .await
+        .expect("activate");
+    app.set_timezone(&admin, "UTC").await;
+    app.set_timezone(&member, "UTC").await;
+    let auth = app.credentials(&admin).await;
+    let member_auth = app.credentials(&member).await;
+
+    let preview = app
+        .preview(&auth, "Water plant every day #home #Garden #home")
+        .await;
+    assert_eq!(preview["title"], "Water plant");
+    assert_eq!(preview["tags"], json!(["garden", "home"]));
+    let response = app
+        .request(
+            "POST",
+            "/api/v1/task-previews",
+            Some(&auth),
+            json!({"text":"Clean #home,"}),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body(response).await["code"], "invalid_tag");
+
+    let water = app.add(&auth, "Water plant every day #home #Garden").await;
+    assert_eq!(water["definition"]["tags"], json!(["garden", "home"]));
+    assert_eq!(water["occurrence"]["tags"], json!(["garden", "home"]));
+    let call = app.add(&auth, "Call mom every! 2 days #family").await;
+    app.add(&auth, "Pay invoice #42 tomorrow #home").await;
+    app.add(&auth, "Untagged").await;
+    app.add(&member_auth, "Member chore #home").await;
+
+    assert_eq!(app.tagged(&auth, "today", "home").await, ["Water plant"]);
+    assert_eq!(app.tagged(&auth, "today", "HOME").await, ["Water plant"]);
+    assert_eq!(
+        app.tagged(&auth, "upcoming", "home").await,
+        ["Pay invoice #42"]
+    );
+    assert_eq!(app.tagged(&auth, "today", "family").await, ["Call mom"]);
+    assert!(app.tagged(&auth, "today", "unknown").await.is_empty());
+    assert_eq!(
+        app.view(&auth, "today").await["items"]
+            .as_array()
+            .expect("items")
+            .len(),
+        3
+    );
+    assert_eq!(
+        app.tagged(&member_auth, "today", "home").await,
+        ["Member chore"]
+    );
+    assert!(app.tagged(&member_auth, "today", "family").await.is_empty());
+    let response = app
+        .get(&auth, "/api/v1/occurrences?view=today&tag=bad!")
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(body(response).await["code"], "invalid_tag");
+
+    let list = body(app.get(&auth, "/api/v1/tags").await).await;
+    assert_eq!(
+        list,
+        json!({"items":[
+            {"name":"family","pending":1},
+            {"name":"garden","pending":1},
+            {"name":"home","pending":2}
+        ]})
+    );
+    let list = body(app.get(&member_auth, "/api/v1/tags").await).await;
+    assert_eq!(list, json!({"items":[{"name":"home","pending":1}]}));
+
+    // Fixed transitions and completion-relative successors inherit tags.
+    app.at("2027-03-11T12:00:00Z");
+    let today = app.view(&auth, "today").await;
+    let next_water = today["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["title"] == "Water plant")
+        .expect("next water occurrence");
+    assert_eq!(next_water["tags"], json!(["garden", "home"]));
+    assert_eq!(
+        app.tagged(&auth, "history", "garden").await,
+        ["Water plant"]
+    );
+    let completion = app.complete(&auth, &call["occurrence"]["id"]).await;
+    assert_eq!(completion["occurrence"]["tags"], json!(["family"]));
+    assert_eq!(completion["next_occurrence"]["tags"], json!(["family"]));
+    assert_eq!(app.tagged(&auth, "upcoming", "family").await, ["Call mom"]);
+
+    // Occurrences keep their snapshot when the definition's tags change.
+    sqlx::query("DELETE FROM task_definition_tags WHERE definition_id = ?")
+        .bind(water["definition"]["id"].as_str())
+        .execute(&app.state.pool)
+        .await
+        .expect("remove definition tags");
+    app.at("2027-03-12T12:00:00Z");
+    assert!(app.tagged(&auth, "today", "home").await.is_empty());
+    assert_eq!(
+        app.tagged(&auth, "overdue", "home").await,
+        ["Pay invoice #42"]
+    );
+    assert_eq!(app.tagged(&auth, "history", "garden").await.len(), 2);
+    let list = body(app.get(&auth, "/api/v1/tags").await).await;
+    assert_eq!(list["items"][1], json!({"name":"garden","pending":0}));
+
+    // Direct creation validates, normalizes, and hashes tags.
+    let request = json!({
+        "title": "Plan week",
+        "due_date": "2027-03-12",
+        "timezone": "UTC",
+        "recurrence": null,
+        "tags": ["Work", "work", "planning"],
+    });
+    let key = uuid::Uuid::new_v4().to_string();
+    let created = body(app.define_with_key(&auth, request.clone(), &key).await).await;
+    assert_eq!(created["definition"]["tags"], json!(["planning", "work"]));
+    assert_eq!(created["occurrence"]["tags"], json!(["planning", "work"]));
+    let replay = body(app.define_with_key(&auth, request.clone(), &key).await).await;
+    assert_eq!(replay, created);
+    let mut different = request.clone();
+    different["tags"] = json!(["work"]);
+    let response = app.define_with_key(&auth, different, &key).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(body(response).await["code"], "idempotency_conflict");
+    for (tags, code) in [
+        (json!(["bad tag"]), "invalid_tag"),
+        (json!(["#home"]), "invalid_tag"),
+        (
+            json!((0..11).map(|n| format!("t{n}")).collect::<Vec<_>>()),
+            "too_many_tags",
+        ),
+    ] {
+        let mut invalid = request.clone();
+        invalid["tags"] = tags;
+        let response = app.define(&auth, invalid).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(body(response).await["code"], code);
+    }
+    let (tags, admin_home): (i64, i64) =
+        sqlx::query_as("SELECT COUNT(*), SUM(owner_id = ? AND name = 'home') FROM tags")
+            .bind(&admin.id)
+            .fetch_one(&app.state.pool)
+            .await
+            .expect("tag rows");
+    assert_eq!((tags, admin_home), (6, 1));
+    let violations: Vec<(String,)> = sqlx::query_as("PRAGMA foreign_key_check")
+        .fetch_all(&app.state.pool)
+        .await
+        .expect("foreign keys");
+    assert!(violations.is_empty());
+}
+
 /// A database migrated only through `last_version`, as an older release left it.
 async fn database_at_version(last_version: i64) -> (tempfile::TempDir, sqlx::SqlitePool) {
     let directory = tempfile::tempdir().expect("temporary database");
@@ -1081,6 +1263,50 @@ async fn upgrade_from_every_released_schema_preserves_data() {
     for last_version in [1, 2] {
         upgrade_preserves_v0_1_data(last_version).await;
     }
+    upgrade_preserves_scheduled_data(3).await;
+}
+
+async fn upgrade_preserves_scheduled_data(last_version: i64) {
+    let (directory, pool) = database_at_version(last_version).await;
+    for statement in [
+        "INSERT INTO users (id, issuer, subject, display_name, email, role, status, created_at, \
+         timezone) VALUES ('u1', 'https://id.example.test/', 'sched', 'Sched', 's@example.test', \
+         'admin', 'active', '2027-03-01T00:00:00.000Z', 'UTC')",
+        "INSERT INTO task_definitions (id, owner_id, title, created_at) \
+         VALUES ('d1', 'u1', 'Daily', '2027-03-09T08:00:00.000Z')",
+        "INSERT INTO schedule_revisions (id, definition_id, owner_id, effective_from, mode, \
+         anchor_date, timezone, interval_count, interval_unit, created_at) VALUES ('r1', 'd1', \
+         'u1', '2027-03-09', 'fixed', '2027-03-09', 'UTC', 1, 'day', '2027-03-09T08:00:00.000Z')",
+        "INSERT INTO task_occurrences (id, definition_id, revision_id, owner_id, title_snapshot, \
+         due_date, status, created_at) VALUES ('o1', 'd1', 'r1', 'u1', 'Daily', '2027-03-09', \
+         'pending', '2027-03-09T08:00:00.000Z')",
+    ] {
+        sqlx::query(statement)
+            .execute(&pool)
+            .await
+            .expect("scheduled data");
+    }
+    pool.close().await;
+    let app = TestApp::open(directory).await;
+    let user: crate::models::User = sqlx::query_as("SELECT * FROM users WHERE id = 'u1'")
+        .fetch_one(&app.state.pool)
+        .await
+        .expect("user");
+    let auth = app.credentials(&user).await;
+    let today = app.view(&auth, "today").await;
+    assert_eq!(today["items"][0]["due_date"], "2027-03-10");
+    assert_eq!(today["items"][0]["tags"], json!([]));
+    let missed = &app.view(&auth, "history").await["items"][0];
+    assert_eq!(missed["id"], "o1");
+    assert_eq!(missed["status"], "not_done");
+    assert_eq!(missed["tags"], json!([]));
+    let created = app.add(&auth, "Tagged after upgrade #home").await;
+    assert_eq!(created["occurrence"]["tags"], json!(["home"]));
+    let violations: Vec<(String,)> = sqlx::query_as("PRAGMA foreign_key_check")
+        .fetch_all(&app.state.pool)
+        .await
+        .expect("foreign keys");
+    assert!(violations.is_empty());
 }
 
 async fn upgrade_preserves_v0_1_data(last_version: i64) {
@@ -1219,6 +1445,10 @@ const RELEASED_MIGRATIONS: &[(i64, &str)] = &[
     (
         3,
         "fd70479c055496f5157b6cda02a9f12a7e87f5b1f768092cadaf7921520f5eabb0cafcbce0d430b248c8f973ed0c215d",
+    ),
+    (
+        4,
+        "f26295e15719b71972b9b229709d3808994490d06aa86e382b46371af6fed4eeaee784ab4c043cb6cb0eafd0fb7b8fa7",
     ),
 ];
 

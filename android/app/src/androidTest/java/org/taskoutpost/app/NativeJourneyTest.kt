@@ -4,6 +4,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -144,8 +146,62 @@ class NativeJourneyTest {
             controller.state.value.upcoming.single { it.title == "Water plants" }.dueDate,
         )
         assertTrue(controller.state.value.today.none { it.title == "Water plants" })
+        fun openTab(name: String) {
+            compose.onNodeWithTag("tab-$name").performClick()
+            compose.waitForIdle()
+        }
+        fun waitForTag(tag: String?) {
+            compose.waitUntil(20_000) {
+                controller.state.value.tagFilter == tag && !controller.state.value.busy
+            }
+        }
+        openTab("upcoming")
+        tasks.performScrollToNode(hasText("Due: $next"))
+        compose.onNodeWithText("Due: $next").assertExists()
+        openTab("history")
         tasks.performScrollToNode(hasText("Completed: ", substring = true))
         compose.onNodeWithText("Completed: ", substring = true).assertExists()
+        openTab("today")
+        preview("Feed cat #Home", "Tags: #home")
+        confirm(3)
+        tasks.performScrollToNode(hasText("#home"))
+        compose.onNodeWithText("#home").assertExists()
+        compose.onNodeWithText("#home (1)").performClick()
+        waitForTag("home")
+        assertEquals(listOf("Feed cat"), controller.state.value.today.map { it.title })
+        assertTrue(controller.state.value.overdue.isEmpty())
+        openTab("upcoming")
+        compose.onNodeWithText("Nothing scheduled ahead.").assertExists()
+        openTab("history")
+        compose.onNodeWithText("Finished and missed tasks will stay here.").assertExists()
+        assertEquals("home", controller.state.value.tagFilter)
+        openTab("today")
+        compose.onNodeWithText("All tags").performClick()
+        waitForTag(null)
+        assertEquals(3, controller.state.value.today.size)
+        openTab("tags")
+        compose
+            .onNodeWithText("Choose a tag to see its overdue, today, and upcoming tasks.")
+            .assertExists()
+        openTab("today")
+        tasks.performScrollToNode(hasText("#home"))
+        compose.onAllNodesWithText("#home").onFirst().performClick()
+        waitForTag("home")
+        assertEquals(Tab.TAGS, controller.state.value.tab)
+        tasks.performScrollToNode(hasText("Complete Feed cat"))
+        compose.onNodeWithText("Complete Feed cat").performClick()
+        compose.waitUntil(20_000) {
+            controller.state.value.history.any {
+                it.title == "Feed cat" && it.status == OccurrenceStatus.COMPLETED
+            } && !controller.state.value.busy
+        }
+        assertEquals(
+            listOf("home"),
+            controller.state.value.history.single { it.title == "Feed cat" }.tags,
+        )
+        openTab("today")
+        compose.onNodeWithText("All tags").performClick()
+        waitForTag(null)
         setClock("${tomorrow}T12:00:00Z")
         compose.onNodeWithText("Refresh").performClick()
         compose.waitUntil(20_000) {
@@ -169,6 +225,7 @@ class NativeJourneyTest {
         compose.onNodeWithText("Complete Pay bill").assertExists()
         tasks.performScrollToNode(hasText("Complete Take vitamins"))
         compose.onNodeWithText("Complete Take vitamins").assertExists()
+        openTab("history")
         tasks.performScrollToNode(hasText("Not done"))
         compose.onNodeWithText("Not done").assertExists()
         setClock("${today}T12:00:00Z")
@@ -204,5 +261,6 @@ class NativeJourneyTest {
             controller.state.value.user == null && !controller.state.value.busy
         }
         assertNull(store.read(server))
+        assertNull(controller.state.value.tagFilter)
     }
 }

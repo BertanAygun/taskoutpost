@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,10 +19,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -33,17 +37,21 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -96,12 +104,18 @@ fun OutpostContent(controller: AppController, openBrowser: (String) -> Unit) {
                         Tab.entries
                             .filter { it != Tab.USERS || state.user?.role == Role.ADMIN }
                             .forEach { tab ->
-                                val label = tab.name.lowercase().replaceFirstChar { it.uppercase() }
                                 NavigationBarItem(
                                     selected = state.tab == tab,
                                     onClick = { controller.tab(tab) },
-                                    icon = { Text(label.take(1)) },
-                                    label = { Text(label) },
+                                    icon = { Text(tab.mark, Modifier.clearAndSetSemantics {}) },
+                                    label = {
+                                        Text(
+                                            tab.label,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("tab-${tab.name.lowercase()}"),
                                     enabled = !state.busy,
                                 )
                             }
@@ -168,7 +182,10 @@ fun OutpostContent(controller: AppController, openBrowser: (String) -> Unit) {
                         }
                     }
                     when (state.tab) {
-                        Tab.TASKS -> Tasks(state, controller)
+                        Tab.TODAY,
+                        Tab.UPCOMING,
+                        Tab.HISTORY,
+                        Tab.TAGS -> key(state.tab) { Tasks(state, controller) }
                         Tab.PROFILE -> Profile(state, controller)
                         Tab.USERS -> Users(state, controller)
                     }
@@ -189,26 +206,38 @@ private fun Tasks(state: ScreenState, controller: AppController) {
         controller.preview()
     }
     LaunchedEffect(state.preview) { if (state.preview != null) listState.scrollToItem(0) }
-    if (state.user?.timezone == null) {
-        Text("Confirm your timezone", style = MaterialTheme.typography.titleLarge)
-        Text("Today and due dates use your timezone. Check the suggestion from this device.")
-        TimezoneSetting(state, controller, "Confirm timezone")
-    } else {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = state.entry,
-                onValueChange = controller::entry,
-                label = { Text("What needs doing?") },
-                modifier = Modifier.weight(1f),
-                enabled = !state.busy,
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { if (canPreview) showPreview() }),
+    if (state.tab == Tab.TODAY) {
+        if (state.user?.timezone == null) {
+            Text("Confirm your timezone", style = MaterialTheme.typography.titleLarge)
+            Text("Today and due dates use your timezone. Check the suggestion from this device.")
+            TimezoneSetting(state, controller, "Confirm timezone")
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = state.entry,
+                    onValueChange = controller::entry,
+                    label = { Text("What needs doing?") },
+                    modifier = Modifier.weight(1f),
+                    enabled = !state.busy,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (canPreview) showPreview() }),
+                )
+                Button(enabled = canPreview, onClick = { showPreview() }) { Text("Preview") }
+            }
+            Text(
+                "Add a date or repeat: tomorrow, 2027-04-01, every 2 weeks, every! 3 days. " +
+                    "Add #tags such as #home to group tasks."
             )
-            Button(enabled = canPreview, onClick = { showPreview() }) { Text("Preview") }
+            state.todayDate?.let { Text("Today is $it in ${state.user?.timezone}.") }
         }
-        Text("Add a date or repeat: tomorrow, 2027-04-01, every 2 weeks, every! 3 days.")
-        state.todayDate?.let { Text("Today is $it in ${state.user?.timezone}.") }
+    }
+    TagFilter(state, controller)
+    if (state.tab == Tab.TAGS && state.tagFilter == null) {
+        if (state.tags.isNotEmpty()) {
+            Text("Choose a tag to see its overdue, today, and upcoming tasks.")
+        }
+        return
     }
     LazyColumn(
         state = listState,
@@ -216,35 +245,106 @@ private fun Tasks(state: ScreenState, controller: AppController) {
         contentPadding = PaddingValues(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        state.preview?.let { preview ->
-            item(key = "preview") { PreviewCard(preview, state.busy, controller) }
-        }
         val complete: (String) -> Unit = { controller.complete(it) }
-        section("Overdue", state.overdue, "Nothing overdue.", state.busy, complete)
-        section("Today", state.today, "Nothing due today.", state.busy, complete)
-        section("Upcoming", state.upcoming, "Nothing upcoming.", state.busy, null)
-        if (state.undated.isNotEmpty()) {
-            section("Undated", state.undated, "", state.busy, complete)
+        val openTag: (String) -> Unit = { controller.openTag(it) }
+        fun section(
+            title: String,
+            occurrences: List<Occurrence>,
+            empty: String,
+            onComplete: ((String) -> Unit)?,
+        ) = taskSection(title, occurrences, empty, state.busy, onComplete, openTag)
+        when (state.tab) {
+            Tab.TODAY -> {
+                state.preview?.let { preview ->
+                    item(key = "preview") { PreviewCard(preview, state.busy, controller) }
+                }
+                section("Overdue", state.overdue, "Nothing overdue.", complete)
+                section("Today", state.today, "Nothing due today.", complete)
+                if (state.undated.isNotEmpty()) {
+                    section("Undated", state.undated, "", complete)
+                }
+            }
+            Tab.UPCOMING -> section("Upcoming", state.upcoming, "Nothing scheduled ahead.", null)
+            Tab.HISTORY ->
+                section("History", state.history, "Finished and missed tasks will stay here.", null)
+            Tab.TAGS -> {
+                section("Overdue", state.overdue, "Nothing overdue.", complete)
+                section("Today", state.today, "Nothing due today.", complete)
+                section("Upcoming", state.upcoming, "Nothing scheduled ahead.", null)
+            }
+            Tab.PROFILE,
+            Tab.USERS -> {}
         }
-        section("History", state.history, "Finished tasks will appear here.", state.busy, null)
     }
 }
 
-private fun LazyListScope.section(
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TagFilter(state: ScreenState, controller: AppController) {
+    val selected = state.tagFilter
+    if (state.tags.isEmpty() && selected == null) {
+        if (state.tab == Tab.TAGS) {
+            Text("No tags yet. Add one to a task with #, for example \"Water plants #home\".")
+        }
+        return
+    }
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Tag")
+        if (state.tab != Tab.TAGS) {
+            FilterChip(
+                selected = selected == null,
+                onClick = { controller.tag(null) },
+                label = { Text("All tags") },
+                enabled = !state.busy,
+            )
+        }
+        if (selected != null && state.tags.none { it.name == selected }) {
+            FilterChip(
+                selected = true,
+                onClick = { controller.tag(selected) },
+                label = { Text("#$selected") },
+                enabled = !state.busy,
+            )
+        }
+        state.tags.forEach { tag ->
+            FilterChip(
+                selected = tag.name == selected,
+                onClick = { controller.tag(tag.name) },
+                label = { Text("#${tag.name} (${tag.pending})") },
+                enabled = !state.busy,
+            )
+        }
+    }
+}
+
+private fun LazyListScope.taskSection(
     title: String,
     occurrences: List<Occurrence>,
     empty: String,
     busy: Boolean,
     complete: ((String) -> Unit)?,
+    openTag: (String) -> Unit,
 ) {
     item(key = "$title-heading") { Text(title, style = MaterialTheme.typography.titleLarge) }
     if (occurrences.isEmpty()) item(key = "$title-empty") { Text(empty) }
     items(occurrences, key = { "$title-${it.id}" }) { occurrence ->
-        OccurrenceCard(occurrence, busy, complete?.let { action -> { action(occurrence.id) } })
+        OccurrenceCard(
+            occurrence,
+            busy,
+            complete?.let { action -> { action(occurrence.id) } },
+            openTag,
+        )
     }
 }
 
 private fun PreviewDate.label(): String = if (conditional) "$date (if done on time)" else date
+
+private fun List<String>.tagLabel(): String =
+    if (isEmpty()) "None" else joinToString(" ") { "#$it" }
 
 @Composable
 private fun PreviewCard(preview: TaskPreview, busy: Boolean, controller: AppController) {
@@ -257,6 +357,7 @@ private fun PreviewCard(preview: TaskPreview, busy: Boolean, controller: AppCont
                 Text("No date was given, so it is due today.")
             }
             Text(preview.recurrence?.label() ?: "Does not repeat")
+            Text("Tags: ${preview.tags.tagLabel()}")
             if (preview.dates.isNotEmpty()) {
                 Text("Dates: ${preview.dates.joinToString { it.label() }}")
             }
@@ -269,12 +370,24 @@ private fun PreviewCard(preview: TaskPreview, busy: Boolean, controller: AppCont
 }
 
 @Composable
-private fun OccurrenceCard(occurrence: Occurrence, busy: Boolean, onComplete: (() -> Unit)?) {
+private fun OccurrenceCard(
+    occurrence: Occurrence,
+    busy: Boolean,
+    onComplete: (() -> Unit)?,
+    onTag: (String) -> Unit,
+) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(occurrence.title, style = MaterialTheme.typography.titleMedium)
             occurrence.dueDate?.let { Text("Due: $it") }
             occurrence.recurrence?.let { Text(it.label()) }
+            if (occurrence.tags.isNotEmpty()) {
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    occurrence.tags.forEach { name ->
+                        TextButton(onClick = { onTag(name) }, enabled = !busy) { Text("#$name") }
+                    }
+                }
+            }
             val completed = occurrence.completedAt?.let { localTime(it) } ?: "time unknown"
             when (occurrence.status) {
                 OccurrenceStatus.COMPLETED -> Text("Completed: $completed")

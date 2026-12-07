@@ -12,9 +12,10 @@ use crate::{
     error::{AppError, AppResult, invalid},
     http::validate_text,
     models::{User, format_instant},
-    occurrences::{self, Completion, OCCURRENCE_SELECT, Occurrence, OccurrenceRow, conflict},
-    parser::{self, DateSpec, ParseError},
+    occurrences::{self, Completion, Occurrence, OccurrenceRow, conflict, occurrence_select},
+    parser::{self, DateSpec, MAX_TAGS, ParseError},
     schedule::{self, Mode, Recurrence, RecurringMode},
+    tags,
 };
 
 const RECEIPT_DAYS: i64 = 30;
@@ -47,6 +48,31 @@ fn interval_valid(recurrence: Option<Recurrence>) -> AppResult<()> {
         ));
     }
     Ok(())
+}
+
+fn invalid_tag() -> AppError {
+    bad_request(
+        "invalid_tag",
+        "Tags start with a letter and contain only letters, digits, _ or -, up to 50 characters",
+    )
+}
+
+fn too_many_tags() -> AppError {
+    bad_request("too_many_tags", "A task can have at most 10 tags")
+}
+
+/// Lowercases, validates, sorts, and deduplicates tag names given without `#`.
+fn normalize_tags(names: &[String]) -> AppResult<Vec<String>> {
+    let mut normalized = names
+        .iter()
+        .map(|name| parser::normalize_tag(name).ok_or_else(invalid_tag))
+        .collect::<AppResult<Vec<_>>>()?;
+    normalized.sort();
+    normalized.dedup();
+    if normalized.len() > MAX_TAGS {
+        return Err(too_many_tags());
+    }
+    Ok(normalized)
 }
 
 fn out_of_range() -> AppError {
@@ -108,6 +134,7 @@ pub struct Preview {
     today: String,
     warnings: Vec<&'static str>,
     dates: Vec<PreviewDate>,
+    tags: Vec<String>,
 }
 
 pub async fn preview(
@@ -131,6 +158,8 @@ pub async fn preview(
         ParseError::InvalidInterval => {
             bad_request("invalid_interval", "Intervals must be between 1 and 1000")
         }
+        ParseError::InvalidTag => invalid_tag(),
+        ParseError::TooManyTags => too_many_tags(),
     })?;
     let title = title(&parsed.title)?;
     let today = schedule::local_date(state.clock.now(), timezone);
@@ -157,6 +186,7 @@ pub async fn preview(
         timezone: timezone.name().to_owned(),
         today: schedule::format_date(today),
         warnings,
+        tags: parsed.tags,
     }))
 }
 
@@ -171,6 +201,9 @@ pub struct NewDefinition {
     due_date: String,
     timezone: String,
     recurrence: Option<Recurrence>,
+    // Omitted when empty so untagged requests hash as before ADR 17.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<String>,
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -182,6 +215,7 @@ pub struct DefinitionRow {
     mode: Mode,
     interval_count: Option<i64>,
     interval_unit: Option<schedule::Unit>,
+    tags: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -191,12 +225,14 @@ pub struct Definition {
     created_at: String,
     timezone: Option<String>,
     recurrence: Option<Recurrence>,
+    tags: Vec<String>,
 }
 
 impl From<DefinitionRow> for Definition {
     fn from(row: DefinitionRow) -> Self {
         Self {
             recurrence: Recurrence::from_parts(row.mode, row.interval_count, row.interval_unit),
+            tags: tags::split(row.tags),
             id: row.id,
             title: row.title,
             created_at: row.created_at,
@@ -216,19 +252,20 @@ async fn created(
     owner: &str,
     definition: &str,
 ) -> AppResult<Created> {
-    let definition_row: DefinitionRow = sqlx::query_as(
+    let definition_row: DefinitionRow = sqlx::query_as(&format!(
         "SELECT d.id, d.title, d.created_at, r.timezone, r.mode, r.interval_count, \
-         r.interval_unit FROM task_definitions d JOIN schedule_revisions r \
+         r.interval_unit, {} AS tags FROM task_definitions d JOIN schedule_revisions r \
          ON r.definition_id = d.id AND r.effective_until IS NULL \
          WHERE d.id = ? AND d.owner_id = ?",
-    )
+        tags::DEFINITION_TAGS
+    ))
     .bind(definition)
     .bind(owner)
     .fetch_one(&mut *executor)
     .await?;
     let occurrence: OccurrenceRow = sqlx::query_as(&format!(
-        "{OCCURRENCE_SELECT} WHERE o.definition_id = ? AND o.owner_id = ? \
-         AND o.predecessor_id IS NULL"
+        "{} WHERE o.definition_id = ? AND o.owner_id = ? AND o.predecessor_id IS NULL",
+        occurrence_select()
     ))
     .bind(definition)
     .bind(owner)
@@ -259,6 +296,7 @@ pub async fn create(
         })?;
     let request = NewDefinition {
         title: title(&request.title)?,
+        tags: normalize_tags(&request.tags)?,
         ..request
     };
     let due = schedule::parse_date(&request.due_date)
@@ -347,11 +385,13 @@ pub async fn create(
     .bind(&stamp)
     .execute(&mut *tx)
     .await?;
+    tags::attach_to_definition(&mut tx, owner, &definition, &request.tags, &stamp).await?;
+    let occurrence = uuid::Uuid::new_v4().to_string();
     sqlx::query(
         "INSERT INTO task_occurrences (id, definition_id, revision_id, owner_id, title_snapshot, \
          due_date, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)",
     )
-    .bind(uuid::Uuid::new_v4().to_string())
+    .bind(&occurrence)
     .bind(&definition)
     .bind(&revision)
     .bind(owner)
@@ -360,6 +400,7 @@ pub async fn create(
     .bind(&stamp)
     .execute(&mut *tx)
     .await?;
+    tags::snapshot(&mut tx, owner, &definition, &occurrence).await?;
     sqlx::query(
         "INSERT INTO mutation_receipts (owner_id, operation, idempotency_key, request_hash, \
          resource_id, created_at, expires_at) VALUES (?, 'create_task', ?, ?, ?, ?, ?)",
@@ -392,6 +433,7 @@ pub enum View {
 pub struct ListQuery {
     view: View,
     limit: Option<u32>,
+    tag: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -414,28 +456,41 @@ pub async fn list(
     if !(1..=100).contains(&limit) {
         return Err(invalid("limit must be between 1 and 100"));
     }
+    let tag = query
+        .tag
+        .as_deref()
+        .map(|name| parser::normalize_tag(name).ok_or_else(invalid_tag))
+        .transpose()?;
     let owner = session.user.id.as_str();
     occurrences::reconcile(&state.pool, state.clock.as_ref(), owner, None).await?;
     let now = state.clock.now();
     let timezone = profile_timezone(&session.user);
     let today = timezone.map(|zone| schedule::format_date(schedule::local_date(now, zone)));
     const DATED: &str = "ORDER BY o.due_date, o.created_at, o.id";
-    let filter = match (query.view, &today) {
-        (View::Today, Some(_)) => format!("o.status = 'pending' AND o.due_date = ? {DATED}"),
-        (View::Overdue, Some(_)) => format!("o.status = 'pending' AND o.due_date < ? {DATED}"),
-        (View::Upcoming, Some(_)) => format!("o.status = 'pending' AND o.due_date > ? {DATED}"),
-        (View::History, _) => {
-            "o.status <> 'pending' ORDER BY o.closed_at DESC, o.id LIMIT ?".to_owned()
-        }
-        (View::Undated, _) => {
-            "o.status = 'pending' AND o.due_date IS NULL ORDER BY o.created_at DESC, o.id"
-                .to_owned()
-        }
+    let (condition, order) = match (query.view, &today) {
+        (View::Today, Some(_)) => ("o.status = 'pending' AND o.due_date = ?", DATED),
+        (View::Overdue, Some(_)) => ("o.status = 'pending' AND o.due_date < ?", DATED),
+        (View::Upcoming, Some(_)) => ("o.status = 'pending' AND o.due_date > ?", DATED),
+        (View::History, _) => (
+            "o.status <> 'pending'",
+            "ORDER BY o.closed_at DESC, o.id LIMIT ?",
+        ),
+        (View::Undated, _) => (
+            "o.status = 'pending' AND o.due_date IS NULL",
+            "ORDER BY o.created_at DESC, o.id",
+        ),
         // Dated views need a confirmed timezone to know which day is today.
-        (_, None) => "0".to_owned(),
+        (_, None) => ("0", ""),
     };
-    let sql = format!("{OCCURRENCE_SELECT} WHERE o.owner_id = ? AND {filter}");
-    let mut rows = sqlx::query_as::<_, OccurrenceRow>(&sql).bind(owner);
+    let sql = format!(
+        "{} WHERE o.owner_id = ? AND {} AND {condition} {order}",
+        occurrence_select(),
+        tags::OCCURRENCE_HAS_TAG
+    );
+    let mut rows = sqlx::query_as::<_, OccurrenceRow>(&sql)
+        .bind(owner)
+        .bind(tag.clone())
+        .bind(tag);
     match query.view {
         View::History => rows = rows.bind(limit),
         View::Undated => {}
@@ -467,6 +522,16 @@ pub async fn get(
         .await?
         .ok_or_else(crate::error::internal)?;
     Ok(Json(row.into()))
+}
+
+pub async fn list_tags(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> AppResult<Json<tags::TagList>> {
+    let session = auth::session(&state, &headers).await?;
+    let owner = session.user.id.as_str();
+    occurrences::reconcile(&state.pool, state.clock.as_ref(), owner, None).await?;
+    Ok(Json(tags::list(&state.pool, owner).await?))
 }
 
 pub async fn complete(

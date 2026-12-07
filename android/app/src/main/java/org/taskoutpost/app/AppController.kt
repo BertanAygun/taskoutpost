@@ -24,10 +24,13 @@ interface CredentialStore {
 private val PREVIEW_RESET_CODES =
     setOf("idempotency_conflict", "timezone_changed", "timezone_required", "due_date_in_past")
 
-enum class Tab {
-    TASKS,
-    PROFILE,
-    USERS,
+enum class Tab(val label: String, val mark: String) {
+    TODAY("Today", "T"),
+    UPCOMING("Upcoming", "U"),
+    HISTORY("History", "H"),
+    TAGS("Tags", "#"),
+    PROFILE("Profile", "P"),
+    USERS("Users", "A"),
 }
 
 data class ScreenState(
@@ -42,7 +45,10 @@ data class ScreenState(
     val entry: String = "",
     val preview: TaskPreview? = null,
     val users: List<User> = emptyList(),
-    val tab: Tab = Tab.TASKS,
+    val tags: List<TagSummary> = emptyList(),
+    // Shared by the Today, Upcoming, History, and Tags tabs; null means all tags.
+    val tagFilter: String? = null,
+    val tab: Tab = Tab.TODAY,
     val busy: Boolean = false,
     val verificationCode: String? = null,
     val error: String? = null,
@@ -114,7 +120,9 @@ class AppController(
     private suspend fun load() {
         val client = checkNotNull(api)
         val user = client.me()
-        val lists = OccurrenceView.entries.associateWith { client.occurrences(it) }
+        val tag = state.value.tagFilter
+        val lists = OccurrenceView.entries.associateWith { client.occurrences(it, tag) }
+        val tags = client.tags()
         val users = if (user.role == Role.ADMIN) client.users() else emptyList()
         fun items(view: OccurrenceView) = lists[view]?.items.orEmpty()
         mutable.value =
@@ -127,7 +135,20 @@ class AppController(
                 history = items(OccurrenceView.HISTORY),
                 todayDate = lists[OccurrenceView.TODAY]?.today,
                 users = users,
+                tags = tags,
             )
+    }
+
+    fun tag(value: String?): Job {
+        // Busy immediately so the filter cannot change again before the reload starts.
+        mutable.value = state.value.copy(tagFilter = value, busy = true, notice = null)
+        return operation { load() }
+    }
+
+    fun openTag(name: String): Job {
+        mutable.value =
+            state.value.copy(tab = Tab.TAGS, tagFilter = name, busy = true, notice = null)
+        return operation { load() }
     }
 
     fun restore(): Job = operation {

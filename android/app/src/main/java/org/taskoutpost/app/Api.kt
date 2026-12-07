@@ -1,6 +1,7 @@
 package org.taskoutpost.app
 
 import java.net.URI
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -90,6 +91,7 @@ data class Occurrence(
     @SerialName("closed_at") val closedAt: String? = null,
     @SerialName("closure_reason") val closureReason: String? = null,
     val recurrence: Recurrence? = null,
+    val tags: List<String> = emptyList(),
 )
 
 @Serializable data class PreviewDate(val date: String, val conditional: Boolean)
@@ -103,6 +105,7 @@ data class TaskPreview(
     val today: String,
     val warnings: List<String> = emptyList(),
     val dates: List<PreviewDate> = emptyList(),
+    val tags: List<String> = emptyList(),
 )
 
 @Serializable
@@ -111,7 +114,12 @@ data class NewDefinition(
     @SerialName("due_date") val dueDate: String,
     val timezone: String,
     val recurrence: Recurrence?,
+    val tags: List<String>,
 )
+
+@Serializable data class TagSummary(val name: String, val pending: Int)
+
+@Serializable data class TagList(val items: List<TagSummary>)
 
 @Serializable data class Created(val occurrence: Occurrence)
 
@@ -222,7 +230,9 @@ interface OutpostApi {
 
     suspend fun createDefinition(preview: TaskPreview, idempotencyKey: String): Created
 
-    suspend fun occurrences(view: OccurrenceView): OccurrenceList
+    suspend fun occurrences(view: OccurrenceView, tag: String? = null): OccurrenceList
+
+    suspend fun tags(): List<TagSummary>
 
     suspend fun complete(id: String): Completion
 
@@ -313,14 +323,20 @@ class HttpOutpostApi(private val server: String) : OutpostApi {
                         preview.dueDate,
                         preview.timezone,
                         preview.recurrence,
+                        preview.tags,
                     )
                 ),
                 mapOf("Idempotency-Key" to idempotencyKey),
             )!!
         )
 
-    override suspend fun occurrences(view: OccurrenceView): OccurrenceList =
-        json.decodeFromString(call("GET", "/api/v1/occurrences?view=${view.query}")!!)
+    override suspend fun occurrences(view: OccurrenceView, tag: String?): OccurrenceList {
+        val filter = tag?.let { "&tag=" + URLEncoder.encode(it, "UTF-8") }.orEmpty()
+        return json.decodeFromString(call("GET", "/api/v1/occurrences?view=${view.query}$filter")!!)
+    }
+
+    override suspend fun tags(): List<TagSummary> =
+        json.decodeFromString<TagList>(call("GET", "/api/v1/tags")!!).items
 
     override suspend fun complete(id: String): Completion =
         json.decodeFromString(call("POST", "/api/v1/occurrences/$id/complete")!!)

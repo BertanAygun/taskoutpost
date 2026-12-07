@@ -33,7 +33,18 @@
                         IsSettingsVisible="False" PaneDisplayMode="Left" IsBackButtonVisible="Collapsed"
                         SelectionChanged="NavigationChanged">
             <NavigationView.MenuItems>
-                <NavigationViewItem Content="Tasks" Tag="tasks" Icon="List" AutomationProperties.AutomationId="TasksTab" />
+                <NavigationViewItem x:Name="TodayTab" Content="Today" Tag="today" AutomationProperties.AutomationId="TodayTab">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE8BF;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="UpcomingTab" Content="Upcoming" Tag="upcoming" AutomationProperties.AutomationId="UpcomingTab">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE787;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="HistoryTab" Content="History" Tag="history" AutomationProperties.AutomationId="HistoryTab">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE81C;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem x:Name="TagsTab" Content="Tags" Tag="tags" AutomationProperties.AutomationId="TagsTab">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE8EC;" /></NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem Content="Profile" Tag="profile" Icon="Contact" AutomationProperties.AutomationId="ProfileTab" />
                 <NavigationViewItem x:Name="UsersTab" Content="Users" Tag="users" Icon="People" AutomationProperties.AutomationId="UsersTab" />
             </NavigationView.MenuItems>
@@ -48,16 +59,19 @@
                 <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
                     <Grid>
                         <StackPanel x:Name="TasksPanel" Spacing="12">
-                            <TextBlock Text="Tasks" Style="{StaticResource SubtitleTextBlockStyle}" />
+                            <TextBlock x:Name="TasksHeading" Text="Today" Style="{StaticResource SubtitleTextBlockStyle}" AutomationProperties.AutomationId="TasksHeading" />
+                            <ComboBox x:Name="TagFilter" Header="Tag" PlaceholderText="Choose a tag" MinWidth="220" Visibility="Collapsed"
+                                      SelectionChanged="TagFilterChanged" AutomationProperties.AutomationId="TagFilter" AutomationProperties.Name="Tag" />
+                            <TextBlock x:Name="TagHint" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.AutomationId="TagHint" />
                             <StackPanel x:Name="TimezonePanel" Spacing="8" Visibility="Collapsed">
                                 <TextBlock Text="Confirm your timezone. Due dates and Today use it." TextWrapping="Wrap" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                 <TextBox x:Name="TimezoneBox" Header="Timezone (IANA, for example Europe/Istanbul)" MaxLength="100" AutomationProperties.AutomationId="TimezoneInput" />
                                 <Button Content="Confirm timezone" Click="ConfirmTimezoneClick" AutomationProperties.AutomationId="ConfirmTimezone" />
                             </StackPanel>
                             <StackPanel x:Name="EntryPanel" Spacing="8">
-                                <TextBox x:Name="TaskTextBox" Header="What needs doing?" PlaceholderText="Water plants every 3 days" MaxLength="600"
+                                <TextBox x:Name="TaskTextBox" Header="What needs doing?" PlaceholderText="Water plants every 3 days #home" MaxLength="600"
                                          TextChanged="TaskTextChanged" AutomationProperties.AutomationId="TaskText" />
-                                <TextBlock Text="Add today, tomorrow, a date like 2027-03-14, or every N days/weeks/months/years. Use every! to repeat after completion." TextWrapping="Wrap" />
+                                <TextBlock Text="Add today, tomorrow, a date like 2027-03-14, or every N days/weeks/months/years. Use every! to repeat after completion. Add #tags such as #home to group tasks." TextWrapping="Wrap" />
                                 <Button Content="Preview" Click="PreviewClick" AutomationProperties.AutomationId="PreviewTask" />
                             </StackPanel>
                             <Border BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Padding="12" Margin="0,0,0,8"
@@ -67,6 +81,7 @@
                                     <TextBlock x:Name="PreviewTitle" TextWrapping="Wrap" AutomationProperties.AutomationId="PreviewTitle" />
                                     <TextBlock x:Name="PreviewDue" TextWrapping="Wrap" AutomationProperties.AutomationId="PreviewDue" />
                                     <TextBlock x:Name="PreviewRecurrence" TextWrapping="Wrap" AutomationProperties.AutomationId="PreviewRecurrence" />
+                                    <TextBlock x:Name="PreviewTags" TextWrapping="Wrap" AutomationProperties.AutomationId="PreviewTags" />
                                     <TextBlock Text="Upcoming dates" />
                                     <ItemsControl x:Name="PreviewDates" AutomationProperties.Name="Upcoming dates" AutomationProperties.AutomationId="PreviewDates">
                                         <ItemsControl.ItemTemplate>
@@ -81,9 +96,9 @@
                                     </StackPanel>
                                 </StackPanel>
                             </Border>
-                            <StackPanel x:Name="SectionsPanel" Spacing="12">
+                            <StackPanel x:Name="OverdueSection" Spacing="12">
                                 <TextBlock Text="Overdue" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                <TextBlock x:Name="EmptyOverdue" Text="Nothing overdue." />
+                                <TextBlock x:Name="EmptyOverdue" Text="Nothing overdue." Visibility="Collapsed" />
                                 <ListView x:Name="OverdueList" SelectionMode="None" AutomationProperties.Name="Overdue" AutomationProperties.AutomationId="OverdueList">
                                     <ListView.ItemTemplate>
                                         <DataTemplate x:DataType="core:Occurrence">
@@ -92,6 +107,19 @@
                                                     <TextBlock Text="{Binding Title}" TextWrapping="Wrap" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                                     <TextBlock Text="{Binding DueLabel}" TextWrapping="Wrap" />
                                                     <TextBlock Text="{Binding RecurrenceLabel}" TextWrapping="Wrap" />
+                                                    <ItemsControl ItemsSource="{Binding TagLinks}" AutomationProperties.Name="Tags">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate>
+                                                                <StackPanel Orientation="Horizontal" Spacing="4" />
+                                                            </ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="core:TagLink">
+                                                                <HyperlinkButton Content="{Binding Label}" Tag="{Binding Name}" Click="OpenTagClick" Padding="4,2"
+                                                                                 AutomationProperties.Name="{Binding OpenLabel}" />
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
                                                     <Button Content="Complete" Tag="{Binding}" Click="CompleteClick"
                                                             AutomationProperties.Name="{Binding CompleteLabel}" />
                                                 </StackPanel>
@@ -99,8 +127,10 @@
                                         </DataTemplate>
                                     </ListView.ItemTemplate>
                                 </ListView>
+                            </StackPanel>
+                            <StackPanel x:Name="TodaySection" Spacing="12">
                                 <TextBlock Text="Today" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                <TextBlock x:Name="EmptyToday" Text="Nothing due today." />
+                                <TextBlock x:Name="EmptyToday" Text="Nothing due today." Visibility="Collapsed" />
                                 <ListView x:Name="TodayList" SelectionMode="None" AutomationProperties.Name="Today" AutomationProperties.AutomationId="TodayList">
                                     <ListView.ItemTemplate>
                                         <DataTemplate x:DataType="core:Occurrence">
@@ -109,23 +139,21 @@
                                                     <TextBlock Text="{Binding Title}" TextWrapping="Wrap" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                                     <TextBlock Text="{Binding DueLabel}" TextWrapping="Wrap" />
                                                     <TextBlock Text="{Binding RecurrenceLabel}" TextWrapping="Wrap" />
+                                                    <ItemsControl ItemsSource="{Binding TagLinks}" AutomationProperties.Name="Tags">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate>
+                                                                <StackPanel Orientation="Horizontal" Spacing="4" />
+                                                            </ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="core:TagLink">
+                                                                <HyperlinkButton Content="{Binding Label}" Tag="{Binding Name}" Click="OpenTagClick" Padding="4,2"
+                                                                                 AutomationProperties.Name="{Binding OpenLabel}" />
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
                                                     <Button Content="Complete" Tag="{Binding}" Click="CompleteClick"
                                                             AutomationProperties.Name="{Binding CompleteLabel}" />
-                                                </StackPanel>
-                                            </Border>
-                                        </DataTemplate>
-                                    </ListView.ItemTemplate>
-                                </ListView>
-                                <TextBlock Text="Upcoming" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                <TextBlock x:Name="EmptyUpcoming" Text="Nothing upcoming." />
-                                <ListView x:Name="UpcomingList" SelectionMode="None" AutomationProperties.Name="Upcoming" AutomationProperties.AutomationId="UpcomingList">
-                                    <ListView.ItemTemplate>
-                                        <DataTemplate x:DataType="core:Occurrence">
-                                            <Border BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Padding="12" Margin="0,0,0,8">
-                                                <StackPanel Spacing="6">
-                                                    <TextBlock Text="{Binding Title}" TextWrapping="Wrap" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                                    <TextBlock Text="{Binding DueLabel}" TextWrapping="Wrap" />
-                                                    <TextBlock Text="{Binding RecurrenceLabel}" TextWrapping="Wrap" />
                                                 </StackPanel>
                                             </Border>
                                         </DataTemplate>
@@ -142,6 +170,19 @@
                                                     <TextBlock Text="{Binding Title}" TextWrapping="Wrap" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                                     <TextBlock Text="{Binding DueLabel}" TextWrapping="Wrap" />
                                                     <TextBlock Text="{Binding RecurrenceLabel}" TextWrapping="Wrap" />
+                                                    <ItemsControl ItemsSource="{Binding TagLinks}" AutomationProperties.Name="Tags">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate>
+                                                                <StackPanel Orientation="Horizontal" Spacing="4" />
+                                                            </ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="core:TagLink">
+                                                                <HyperlinkButton Content="{Binding Label}" Tag="{Binding Name}" Click="OpenTagClick" Padding="4,2"
+                                                                                 AutomationProperties.Name="{Binding OpenLabel}" />
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
                                                     <Button Content="Complete" Tag="{Binding}" Click="CompleteClick"
                                                             AutomationProperties.Name="{Binding CompleteLabel}" />
                                                 </StackPanel>
@@ -150,25 +191,70 @@
                                     </ListView.ItemTemplate>
                                 </ListView>
                             </StackPanel>
-                            <TextBlock Text="History" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                            <TextBlock x:Name="EmptyHistory" Text="Completed and missed tasks will appear here." />
-                            <ListView x:Name="HistoryList" SelectionMode="None" AutomationProperties.Name="History" AutomationProperties.AutomationId="HistoryList">
-                                <ListView.ItemTemplate>
-                                    <DataTemplate x:DataType="core:Occurrence">
-                                        <Border BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Padding="12" Margin="0,0,0,8">
-                                            <StackPanel Spacing="6">
-                                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                                    <FontIcon Glyph="{Binding StatusGlyph}" FontSize="14" AutomationProperties.AccessibilityView="Raw" />
-                                                    <TextBlock Text="{Binding StatusLabel}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                            <StackPanel x:Name="UpcomingSection" Spacing="12">
+                                <TextBlock Text="Upcoming" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="EmptyUpcoming" Text="Nothing scheduled ahead." Visibility="Collapsed" />
+                                <ListView x:Name="UpcomingList" SelectionMode="None" AutomationProperties.Name="Upcoming" AutomationProperties.AutomationId="UpcomingList">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="core:Occurrence">
+                                            <Border BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Padding="12" Margin="0,0,0,8">
+                                                <StackPanel Spacing="6">
+                                                    <TextBlock Text="{Binding Title}" TextWrapping="Wrap" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                                    <TextBlock Text="{Binding DueLabel}" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding RecurrenceLabel}" TextWrapping="Wrap" />
+                                                    <ItemsControl ItemsSource="{Binding TagLinks}" AutomationProperties.Name="Tags">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate>
+                                                                <StackPanel Orientation="Horizontal" Spacing="4" />
+                                                            </ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="core:TagLink">
+                                                                <HyperlinkButton Content="{Binding Label}" Tag="{Binding Name}" Click="OpenTagClick" Padding="4,2"
+                                                                                 AutomationProperties.Name="{Binding OpenLabel}" />
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
                                                 </StackPanel>
-                                                <TextBlock Text="{Binding Title}" TextWrapping="Wrap" />
-                                                <TextBlock Text="{Binding DueLabel}" TextWrapping="Wrap" />
-                                                <TextBlock Text="{Binding RecurrenceLabel}" TextWrapping="Wrap" />
-                                            </StackPanel>
-                                        </Border>
-                                    </DataTemplate>
-                                </ListView.ItemTemplate>
-                            </ListView>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                            </StackPanel>
+                            <StackPanel x:Name="HistorySection" Spacing="12">
+                                <TextBlock Text="History" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="EmptyHistory" Text="Completed and missed tasks will appear here." Visibility="Collapsed" />
+                                <ListView x:Name="HistoryList" SelectionMode="None" AutomationProperties.Name="History" AutomationProperties.AutomationId="HistoryList">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="core:Occurrence">
+                                            <Border BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="8" Padding="12" Margin="0,0,0,8">
+                                                <StackPanel Spacing="6">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <FontIcon Glyph="{Binding StatusGlyph}" FontSize="14" AutomationProperties.AccessibilityView="Raw" />
+                                                        <TextBlock Text="{Binding StatusLabel}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding Title}" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding DueLabel}" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding RecurrenceLabel}" TextWrapping="Wrap" />
+                                                    <ItemsControl ItemsSource="{Binding TagLinks}" AutomationProperties.Name="Tags">
+                                                        <ItemsControl.ItemsPanel>
+                                                            <ItemsPanelTemplate>
+                                                                <StackPanel Orientation="Horizontal" Spacing="4" />
+                                                            </ItemsPanelTemplate>
+                                                        </ItemsControl.ItemsPanel>
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate x:DataType="core:TagLink">
+                                                                <HyperlinkButton Content="{Binding Label}" Tag="{Binding Name}" Click="OpenTagClick" Padding="4,2"
+                                                                                 AutomationProperties.Name="{Binding OpenLabel}" />
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
+                            </StackPanel>
                         </StackPanel>
                         <StackPanel x:Name="ProfilePanel" Spacing="12" Visibility="Collapsed">
                             <TextBlock Text="Profile" Style="{StaticResource SubtitleTextBlockStyle}" />

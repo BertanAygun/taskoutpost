@@ -11,8 +11,8 @@ in-place at the existing `/api/v1` paths; do not
 add `/api/v2`, compatibility endpoints, or API negotiation. The API contract is
 allowed to break while all users move to matching app versions. Ship the server
 and all three updated apps together, and regenerate client types from the
-replacement OpenAPI contract. Labels, notifications, offline writes, arbitrary
-calendar rules, and an OAuth authorization server are outside this increment.
+replacement OpenAPI contract. Labels (added later by ADR 17), notifications,
+offline writes, arbitrary calendar rules, and an OAuth authorization server are outside this increment.
 
 ## 1. Product rules
 

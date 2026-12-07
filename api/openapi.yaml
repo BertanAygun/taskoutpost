@@ -355,6 +355,11 @@ paths:
             type: string
             enum: [today, overdue, upcoming, history, undated]
         - in: query
+          name: tag
+          description: Only occurrences carrying this tag; case-insensitive, unknown tags return no items
+          schema:
+            $ref: "#/components/schemas/TagName"
+        - in: query
           name: limit
           description: History only; newest items first
           schema:
@@ -371,6 +376,20 @@ paths:
                 $ref: "#/components/schemas/OccurrenceList"
         "400":
           $ref: "#/components/responses/Invalid"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /api/v1/tags:
+    get:
+      description: Lists the current user's tags that appear on at least one occurrence.
+      responses:
+        "200":
+          description: Tags ordered by name
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TagList"
         "401":
           $ref: "#/components/responses/Unauthorized"
         "503":
@@ -586,10 +605,13 @@ components:
               $ref: "#/components/schemas/Unit"
     Preview:
       type: object
-      required: [title, due_date, recurrence, timezone, today, warnings, dates]
+      required:
+        [title, due_date, recurrence, timezone, today, warnings, dates, tags]
       properties:
         title:
           type: string
+        tags:
+          $ref: "#/components/schemas/Tags"
         due_date:
           type: string
           format: date
@@ -639,10 +661,18 @@ components:
           allOf:
             - $ref: "#/components/schemas/Recurrence"
           nullable: true
+        tags:
+          type: array
+          maxItems: 10
+          description: Case-insensitive; normalized to lowercase and deduplicated
+          items:
+            $ref: "#/components/schemas/TagName"
     Definition:
       type: object
-      required: [id, title, created_at, timezone, recurrence]
+      required: [id, title, created_at, timezone, recurrence, tags]
       properties:
+        tags:
+          $ref: "#/components/schemas/Tags"
         id:
           type: string
           format: uuid
@@ -684,8 +714,13 @@ components:
           closed_at,
           closure_reason,
           recurrence,
+          tags,
         ]
       properties:
+        tags:
+          allOf:
+            - $ref: "#/components/schemas/Tags"
+          description: Tags when this occurrence was created
         id:
           type: string
           format: uuid
@@ -724,6 +759,32 @@ components:
           allOf:
             - $ref: "#/components/schemas/Recurrence"
           nullable: true
+    TagName:
+      type: string
+      minLength: 1
+      maxLength: 50
+      description: A letter followed by letters, digits, underscores, or hyphens, without the leading #
+    Tags:
+      type: array
+      description: Lowercase tag names in ascending order
+      items:
+        type: string
+    TagList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [name, pending]
+            properties:
+              name:
+                type: string
+              pending:
+                type: integer
+                minimum: 0
+                description: Pending occurrences carrying this tag
     OccurrenceList:
       type: object
       required: [items, today, timezone, as_of]

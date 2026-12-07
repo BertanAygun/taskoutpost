@@ -61,7 +61,9 @@ planned.
 `every!` recurrence, a replacement definition/occurrence API contract at the
 existing paths, and HTTP MCP with per-user keys managed from web Profile. They
 replace conflicting future-roadmap assumptions below, not shipped v0.1 behavior.
-Labels and notifications remain deferred.
+Notifications remain deferred. [ADR 17](adr/adr_17.md) implements flat `#tag`
+labels with per-occurrence snapshots, a shared tag filter, and separate Today,
+Upcoming, History, and Tags tabs in all clients.
 
 Fixed schedules close unfinished predecessors as Not done at the next activation;
 completion-relative schedules retain overdue work until completion. Both retain
@@ -78,7 +80,7 @@ together; there is no parallel API version or old-client compatibility mode.
 | Family model | One family per deployment; first registered user is admin. |
 | Registration | Operator-controlled bootstrap, then admin approval; invitations can come later. |
 | Task visibility | Private per user, including labels and completion history. |
-| Grouping | Future flat labels per task, not nested projects. |
+| Grouping | Flat `#tag` labels per task (ADR 17), not nested projects. |
 | Due dates | Implemented by ADR 13 as date-only values; times deferred. |
 | Recurrence | Implemented by ADR 13: fixed `every` and completion-relative `every!` with day/week/month/year intervals; edits remain planned. |
 | Language | Implemented for ADR 13 date/recurrence clauses with deterministic English and no AI service. |
@@ -136,7 +138,7 @@ compose.yaml
 Serve the web UI and API on the same origin. Browser clients never connect to
 SQLite directly. The initial `/api/v1` API exposes setup status, the current user,
 admin user management, parse previews, task definitions, and occurrences; its
-contract lives in `api\openapi.yaml`. Future labels need new API definitions.
+contract lives in `api\openapi.yaml`. ADR 17 adds tags to it.
 Keep server-side validation authoritative for every client.
 The next proposal replaces the task/profile contract in place. Breaking changes
 are acceptable while users update matching client versions together.
@@ -151,8 +153,8 @@ Keep at most one pending occurrence per definition and one non-cancelled occurre
 per scheduled date, with database-enforced ownership and successor uniqueness.
 
 The [detailed design](data-api-design.md#3-persistent-model) is the authoritative
-proposal for fields, constraints, indexes, and migration. Future labels must retain
-historical snapshots when added; this increment does not introduce labels.
+proposal for fields, constraints, indexes, and migration. Tags (ADR 17) keep
+per-occurrence historical snapshots.
 
 ### Recurrence and views (ADR 13 slice implemented; edits planned)
 

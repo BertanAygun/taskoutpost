@@ -14,7 +14,11 @@ sign-in, user management, and private tasks with due dates and recurrence.
 - Display-name profiles, provider-managed email, roles, and account disablement.
 - Add a task, mark it complete, and retain UTC creation/completion timestamps.
 - Due dates, a confirmed per-user IANA timezone, and Overdue, Today, Upcoming,
-  and History views ([ADR 13](docs/adr/adr_13.md)).
+  and History views ([ADR 13](docs/adr/adr_13.md)). Overdue and Today share the
+  main tab; Upcoming, History, and Tags are separate tabs.
+- Hashtag tags such as `Water plant every day #home`, a shared tag filter on
+  every task tab, and a Tags tab with one tag's overdue, today, and upcoming
+  tasks ([ADR 17](docs/adr/adr_17.md)).
 - Preview-then-confirm entry such as `Clean downstairs every 3 days`,
   `Water plants every! 2 weeks`, or `Pay rent every month starting 2027-04-01`.
 - Fixed `every` schedules that close a missed occurrence as **Not done**, and
@@ -27,7 +31,8 @@ sign-in, user management, and private tasks with due dates and recurrence.
 - Rust, Playwright, Compose, and Windows UI Automation tests and CI builds.
 - Linux Docker/server archives, a debug Android APK, and a self-contained WinUI ZIP.
 
-Labels, schedule edits/archival, API keys, and MCP are **not implemented yet**.
+Tag rename/delete, editing tags on existing tasks, schedule edits/archival, API
+keys, and MCP are **not implemented yet**.
 Server executable archives and the WinUI app ZIP are distinct artifacts.
 
 ## Longer-term goals
@@ -143,7 +148,8 @@ is implemented; schedule edits, archival, API keys, and MCP remain planned):
 - Separate definitions, schedule revisions, and occurrences, with a breaking
   replacement API contract and a data-preserving migration from existing
   undated tasks. Server and matching clients update together.
-- Deterministic English preview and explicit confirmation; labels remain deferred.
+- Deterministic English preview and explicit confirmation, including `#tag`
+  tags ([ADR 17](docs/adr/adr_17.md)).
 - An HTTP `/mcp` endpoint in the Rust server, using per-user bearer API keys
   provisioned/displayed once and rotatable/revocable from the web Profile page.
   Initially this supports clients with configurable bearer headers, not

@@ -11,6 +11,8 @@ export type Created = components["schemas"]["Created"];
 export type Occurrence = components["schemas"]["Occurrence"];
 export type OccurrenceList = components["schemas"]["OccurrenceList"];
 export type Completion = components["schemas"]["Completion"];
+export type TagList = components["schemas"]["TagList"];
+export type TagSummary = TagList["items"][number];
 
 export class ApiError extends Error {
   constructor(

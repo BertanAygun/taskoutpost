@@ -643,6 +643,8 @@ export interface paths {
             parameters: {
                 query: {
                     view: "today" | "overdue" | "upcoming" | "history" | "undated";
+                    /** @description Only occurrences carrying this tag; case-insensitive, unknown tags return no items */
+                    tag?: components["schemas"]["TagName"];
                     /** @description History only; newest items first */
                     limit?: number;
                 };
@@ -662,6 +664,44 @@ export interface paths {
                     };
                 };
                 400: components["responses"]["Invalid"];
+                401: components["responses"]["Unauthorized"];
+                503: components["responses"]["Unavailable"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Lists the current user's tags that appear on at least one occurrence. */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Tags ordered by name */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["TagList"];
+                    };
+                };
                 401: components["responses"]["Unauthorized"];
                 503: components["responses"]["Unavailable"];
             };
@@ -824,6 +864,7 @@ export interface components {
         };
         Preview: {
             title: string;
+            tags: components["schemas"]["Tags"];
             /** Format: date */
             due_date: string;
             recurrence: components["schemas"]["Recurrence"] | null;
@@ -848,8 +889,11 @@ export interface components {
             /** @description Must equal the profile timezone shown in the preview */
             timezone: string;
             recurrence: components["schemas"]["Recurrence"] | null;
+            /** @description Case-insensitive; normalized to lowercase and deduplicated */
+            tags?: components["schemas"]["TagName"][];
         };
         Definition: {
+            tags: components["schemas"]["Tags"];
             /** Format: uuid */
             id: string;
             title: string;
@@ -865,6 +909,8 @@ export interface components {
         /** @enum {string} */
         OccurrenceStatus: "pending" | "completed" | "not_done" | "cancelled";
         Occurrence: {
+            /** @description Tags when this occurrence was created */
+            tags: components["schemas"]["Tags"];
             /** Format: uuid */
             id: string;
             /** Format: uuid */
@@ -888,6 +934,17 @@ export interface components {
             /** @enum {string|null} */
             closure_reason: "completed" | "superseded" | "cancelled" | null;
             recurrence: components["schemas"]["Recurrence"] | null;
+        };
+        /** @description A letter followed by letters, digits, underscores, or hyphens, without the leading */
+        TagName: string;
+        /** @description Lowercase tag names in ascending order */
+        Tags: string[];
+        TagList: {
+            items: {
+                name: string;
+                /** @description Pending occurrences carrying this tag */
+                pending: number;
+            }[];
         };
         OccurrenceList: {
             items: components["schemas"]["Occurrence"][];

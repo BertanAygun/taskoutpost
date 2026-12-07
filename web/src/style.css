@@ -183,6 +183,26 @@ nav .signout {
 .user-list p {
   margin: 4px 0 0;
 }
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tag {
+  font-size: 0.85rem;
+  padding: 2px 10px;
+  border-radius: 20px;
+  background: #edf4ed;
+  color: #24644d;
+  border-color: #b6c8bd;
+}
+.tag:hover {
+  background: #dde9dc;
+}
+.tag-filter {
+  max-width: 320px;
+  margin-bottom: 16px;
+}
 .count {
   font-size: 0.8rem;
   padding: 2px 8px;

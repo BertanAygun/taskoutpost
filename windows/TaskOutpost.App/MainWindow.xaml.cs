@@ -15,7 +15,9 @@ public sealed partial class MainWindow : Window
     private string? previewedText;
     private bool timezoneRendered;
     private readonly string proposedTimezone = DeviceTimezone.Propose(TimeZoneInfo.Local) ?? "";
-    private string selected = "tasks";
+    private string selected = "today";
+    private TagOption[] renderedOptions = [];
+    private bool renderingFilter;
 
     public MainWindow()
     {
@@ -25,7 +27,7 @@ public sealed partial class MainWindow : Window
         controller = new ClientController(credentials, credentials.Server);
         ServerBox.Text = credentials.Server;
         controller.Changed += Render;
-        Workspace.SelectedItem = Workspace.MenuItems[0];
+        Workspace.SelectedItem = TodayTab;
         Closed += (_, _) => { controller.Changed -= Render; controller.Dispose(); };
         ((FrameworkElement)Content).Loaded += async (_, _) => await controller.RestoreAsync();
         Render();
@@ -71,42 +73,95 @@ public sealed partial class MainWindow : Window
                 renderedTimezone = user.Timezone;
                 timezoneRendered = true;
             }
-            TimezonePanel.Visibility = Show(user.Timezone is null);
-            EntryPanel.Visibility = Show(user.Timezone is not null);
-            SectionsPanel.Visibility = Show(user.Timezone is not null);
             UsersTab.Visibility = Show(user.Role == Role.Admin);
             if (selected == "users" && user.Role != Role.Admin)
-                Workspace.SelectedItem = Workspace.MenuItems[0];
+                Workspace.SelectedItem = TodayTab;
+            // Keep the navigation in step with the controller, for example after opening a tag from a task row.
+            if (TaskTabFor(selected) is { } shown && shown != state.Tab)
+                Workspace.SelectedItem = ItemFor(state.Tab);
         }
-        PreviewPanel.Visibility = Show(state.Preview is not null);
+        else if (selected != "today") Workspace.SelectedItem = TodayTab;
+        RenderTasks(state);
+        UsersList.ItemsSource = state.Users ?? [];
+    }
+
+    private void RenderTasks(ClientState state)
+    {
+        var dated = state.User?.Timezone is not null;
+        var tab = state.Tab;
+        var tagged = tab == TaskTab.Tags && state.Tag is not null;
+        TasksHeading.Text = tab == TaskTab.Tags ? "Tasks by tag" : tab.ToString();
+        TimezonePanel.Visibility = Show(state.User is { Timezone: null });
+        EntryPanel.Visibility = Show(dated && tab == TaskTab.Today);
+        TagFilter.Visibility = Show(state.ShowTagFilter);
+        var options = state.TagOptions;
+        renderingFilter = true;
+        if (!options.SequenceEqual(renderedOptions))
+        {
+            TagFilter.ItemsSource = options;
+            renderedOptions = options;
+        }
+        TagFilter.SelectedItem = options.FirstOrDefault(option => option.Name == state.Tag);
+        renderingFilter = false;
+        TagHint.Text = state.TagHint ?? "";
+        TagHint.Visibility = Show(state.TagHint is not null);
+        PreviewPanel.Visibility = Show(state.Preview is not null && tab == TaskTab.Today);
         if (state.Preview is { } preview)
         {
             PreviewTitle.Text = $"Title: {preview.Title}";
             PreviewDue.Text = preview.DueLabel;
             PreviewRecurrence.Text = preview.RecurrenceLabel;
+            PreviewTags.Text = $"Tags: {preview.TagsLabel}";
             PreviewDates.ItemsSource = preview.Dates;
         }
+        var loaded = state.Occurrences is not null;
         var occurrences = state.Occurrences ?? new Occurrences([], [], [], [], [], null);
+        OverdueSection.Visibility = Show(dated && (tab == TaskTab.Today || tagged));
+        TodaySection.Visibility = Show(dated && (tab == TaskTab.Today || tagged));
+        UpcomingSection.Visibility = Show(dated && (tab == TaskTab.Upcoming || tagged));
+        HistorySection.Visibility = Show(tab == TaskTab.History);
         OverdueList.ItemsSource = occurrences.Overdue;
         TodayList.ItemsSource = occurrences.Today;
         UpcomingList.ItemsSource = occurrences.Upcoming;
         UndatedList.ItemsSource = occurrences.Undated;
         HistoryList.ItemsSource = occurrences.History;
-        EmptyOverdue.Visibility = Show(occurrences.Overdue.Length == 0);
-        EmptyToday.Visibility = Show(occurrences.Today.Length == 0);
-        EmptyUpcoming.Visibility = Show(occurrences.Upcoming.Length == 0);
-        UndatedPanel.Visibility = Show(occurrences.Undated.Length != 0);
-        EmptyHistory.Visibility = Show(occurrences.History.Length == 0);
-        UsersList.ItemsSource = state.Users ?? [];
+        EmptyOverdue.Visibility = Show(loaded && occurrences.Overdue.Length == 0);
+        EmptyToday.Visibility = Show(loaded && occurrences.Today.Length == 0);
+        EmptyUpcoming.Visibility = Show(loaded && occurrences.Upcoming.Length == 0);
+        UndatedPanel.Visibility = Show(tab == TaskTab.Today && occurrences.Undated.Length != 0);
+        EmptyHistory.Visibility = Show(loaded && occurrences.History.Length == 0);
     }
 
-    private void NavigationChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    private static TaskTab? TaskTabFor(string tab) => Enum.TryParse<TaskTab>(tab, ignoreCase: true, out var value) ? value : null;
+
+    private NavigationViewItem ItemFor(TaskTab tab) => tab switch
+    {
+        TaskTab.Upcoming => UpcomingTab,
+        TaskTab.History => HistoryTab,
+        TaskTab.Tags => TagsTab,
+        _ => TodayTab,
+    };
+
+    private async void NavigationChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         if (args.SelectedItem is not NavigationViewItem { Tag: string tab }) return;
         selected = tab;
-        TasksPanel.Visibility = Show(tab == "tasks");
+        var taskTab = TaskTabFor(tab);
+        TasksPanel.Visibility = Show(taskTab is not null);
         ProfilePanel.Visibility = Show(tab == "profile");
         UsersPanel.Visibility = Show(tab == "users");
+        if (taskTab is { } value && controller.State.User is not null) await controller.SelectTabAsync(value);
+    }
+
+    private async void TagFilterChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (renderingFilter || TagFilter.SelectedItem is not TagOption option) return;
+        await controller.SelectTagAsync(option.Name);
+    }
+
+    private async void OpenTagClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is HyperlinkButton { Tag: string tag }) await controller.OpenTagAsync(tag);
     }
 
     private async void SignInClick(object sender, RoutedEventArgs args) => await controller.ConnectAsync(ServerBox.Text);

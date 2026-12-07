@@ -231,7 +231,8 @@ unauthenticated admin-reset route.
 Creation/completion instants are UTC; the UI formats them locally. Due dates are
 calendar dates evaluated in each user's confirmed IANA timezone, not the server
 timezone. Completing an already-completed occurrence keeps its original
-completion timestamp. Labels, schedule edits, API keys, and MCP are not available yet.
+completion timestamp. Tags can be added at creation with `#tag` ([ADR 17](adr/adr_17.md)); tag
+renaming/deletion, schedule edits, API keys, and MCP are not available yet.
 
 **Upgrading from v0.1:** migration `0003_scheduling` replaces the `tasks` table
 with task definitions and occurrences. Existing tasks keep their IDs, titles, and

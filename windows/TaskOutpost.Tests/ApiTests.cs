@@ -28,12 +28,12 @@ public sealed class ApiTests
     private const string OccurrenceJson = """
         {"id":"occ","definition_id":"def","revision_id":"rev","title":"Water plants","due_date":"2027-03-10","status":"completed",
          "created_at":"2027-03-10T12:00:00.000Z","completed_at":"2027-03-10T12:05:00.000Z","closed_at":"2027-03-10T12:05:00.000Z",
-         "closure_reason":"completed","recurrence":{"mode":"after_completion","interval":{"count":2,"unit":"day"}}}
+         "closure_reason":"completed","recurrence":{"mode":"after_completion","interval":{"count":2,"unit":"day"}},"tags":["garden","home"]}
         """;
 
     private static Preview SamplePreview => new("Water plants", new DateOnly(2027, 3, 10),
         new Recurrence(RecurrenceMode.AfterCompletion, new RecurrenceInterval(2, IntervalUnit.Day)), "Europe/Istanbul",
-        new DateOnly(2027, 3, 10), ["due_date_defaulted_to_today"], [new(new DateOnly(2027, 3, 10), false)]);
+        new DateOnly(2027, 3, 10), ["due_date_defaulted_to_today"], [new(new DateOnly(2027, 3, 10), false)], ["garden", "home"]);
 
     [Fact]
     public async Task NativeCompletionUsesBearerOnlyAndParsesTheNextDueDate()
@@ -54,6 +54,8 @@ public sealed class ApiTests
         Assert.Equal(OccurrenceStatus.Completed, completion.Occurrence.Status);
         Assert.Equal(ClosureReason.Completed, completion.Occurrence.ClosureReason);
         Assert.Equal("Every! 2 days (after completion)", completion.Occurrence.RecurrenceLabel);
+        Assert.Equal(["#garden", "#home"], completion.Occurrence.TagLinks.Select(link => link.Label));
+        Assert.Equal("Show tasks tagged home", completion.Occurrence.TagLinks[1].OpenLabel);
     }
 
     [Fact]
@@ -73,7 +75,7 @@ public sealed class ApiTests
         });
         using var api = new OutpostApi(new Uri("https://tasks.example.test"), handler);
         await api.CreateDefinitionAsync(SamplePreview, key, CancellationToken.None);
-        Assert.Equal("""{"title":"Water plants","due_date":"2027-03-10","timezone":"Europe/Istanbul","recurrence":{"mode":"after_completion","interval":{"count":2,"unit":"day"}}}""", body);
+        Assert.Equal("""{"title":"Water plants","due_date":"2027-03-10","timezone":"Europe/Istanbul","recurrence":{"mode":"after_completion","interval":{"count":2,"unit":"day"}},"tags":["garden","home"]}""", body);
     }
 
     [Fact]
@@ -86,6 +88,7 @@ public sealed class ApiTests
             "/api/v1/me" => Json("""{"user":{"id":"u","display_name":"Admin","email":"a@example.test","role":"member","status":"active","created_at":"2027-01-01T00:00:00.000Z","timezone":"Europe/Istanbul"},"csrf_token":"x"}"""),
             "/api/v1/task-previews" => Json("""{"title":"Water plants","due_date":"2027-03-10","recurrence":null,"timezone":"Europe/Istanbul","today":"2027-03-10","warnings":[],"dates":[{"date":"2027-03-10","conditional":false}]}"""),
             "/api/v1/occurrences" => Json("""{"items":[],"today":"2027-03-10","timezone":"Europe/Istanbul","as_of":"2027-03-10T12:00:00.000Z"}"""),
+            "/api/v1/tags" => Json("""{"items":[]}"""),
             "/api/v1/task-definitions" => Record(request),
             _ => throw new InvalidOperationException(request.RequestUri.AbsolutePath),
         });
@@ -101,7 +104,7 @@ public sealed class ApiTests
         var created = 0;
         await controller.ConfirmPreviewAsync(() => created++);
         Assert.Equal("Temporarily unavailable", controller.State.Error);
-        Assert.NotNull(controller.State.Preview);
+        Assert.Equal("None", controller.State.Preview!.TagsLabel);
         Assert.Equal(0, created);
         await controller.ConfirmPreviewAsync(() => created++);
         Assert.Equal(1, created);
@@ -128,6 +131,7 @@ public sealed class ApiTests
             "/api/v1/me" => Json("""{"user":{"id":"u","display_name":"Admin","email":"a@example.test","role":"member","status":"active","created_at":"2027-01-01T00:00:00.000Z","timezone":"Europe/Istanbul"},"csrf_token":"x"}"""),
             "/api/v1/task-previews" => Json("""{"title":"Water plants","due_date":"2027-03-10","recurrence":null,"timezone":"Europe/Istanbul","today":"2027-03-10","warnings":[],"dates":[]}"""),
             "/api/v1/occurrences" => Json("""{"items":[],"today":"2027-03-10","timezone":"Europe/Istanbul","as_of":"2027-03-10T12:00:00.000Z"}"""),
+            "/api/v1/tags" => Json("""{"items":[]}"""),
             _ => Reject(request),
         });
         HttpResponseMessage Reject(HttpRequestMessage request)
@@ -172,6 +176,7 @@ public sealed class ApiTests
             var user = $$"""{"id":"u","display_name":"Admin","email":"a@example.test","role":"member","status":"active","created_at":"2027-01-01T00:00:00.000Z","timezone":{{zone}}}""";
             if (request.RequestUri.AbsolutePath == "/api/v1/me")
                 return Json(request.Method == HttpMethod.Patch ? user : $$"""{"user":{{user}},"csrf_token":"x"}""");
+            if (request.RequestUri.AbsolutePath == "/api/v1/tags") return Json("""{"items":[]}""");
             requested.Add(request.RequestUri.Query);
             var items = request.RequestUri.Query switch
             {
@@ -183,18 +188,80 @@ public sealed class ApiTests
         });
         using var controller = new ClientController(new MemoryCredentials(), "https://tasks.example.test", uri => new OutpostApi(uri, handler));
         await controller.RestoreAsync();
-        Assert.Equal(["?view=undated", "?view=history"], requested);
+        Assert.Equal(["?view=undated"], requested);
         Assert.Equal("No due date", Assert.Single(controller.State.Occurrences!.Undated).DueLabel);
-        Assert.Single(controller.State.Occurrences.History);
         Assert.Empty(controller.State.Occurrences.Today);
         requested.Clear();
         await controller.ConfirmTimezoneAsync(" America/Los_Angeles ");
         Assert.Equal("""{"timezone":"America/Los_Angeles"}""", patch);
-        Assert.Equal(["?view=today", "?view=overdue", "?view=upcoming", "?view=undated", "?view=history"], requested);
+        Assert.Equal(["?view=overdue", "?view=today", "?view=undated"], requested);
+        Assert.Equal(new DateOnly(2027, 3, 10), controller.State.Occurrences!.Date);
+        requested.Clear();
+        await controller.SelectTabAsync(TaskTab.History);
+        Assert.Equal(["?view=history"], requested);
         var history = Assert.Single(controller.State.Occurrences!.History);
         Assert.Equal("Water plants", history.Title);
         Assert.StartsWith("Completed: ", history.StatusLabel);
-        Assert.Equal(new DateOnly(2027, 3, 10), controller.State.Occurrences.Date);
+    }
+
+    [Fact]
+    public async Task TagFilterIsSharedByTaskTabsEncodedAndClearedOnSignOut()
+    {
+        var requested = new List<string>();
+        using var handler = new ResponseHandler(request => request.RequestUri!.AbsolutePath switch
+        {
+            "/api/v1/me" => Json("""{"user":{"id":"u","display_name":"Member","email":"m@example.test","role":"member","status":"active","created_at":"2027-01-01T00:00:00.000Z","timezone":"Europe/Istanbul"},"csrf_token":"x"}"""),
+            "/api/v1/tags" => Json("""{"items":[{"name":"çay","pending":0},{"name":"home","pending":2}]}"""),
+            "/api/v1/task-previews" => Json("""{"title":"Feed cat","due_date":"2027-03-10","recurrence":null,"timezone":"Europe/Istanbul","today":"2027-03-10","warnings":[],"dates":[],"tags":["home","pets"]}"""),
+            "/api/v1/occurrences" => Record(request),
+            "/auth/logout" => new HttpResponseMessage(HttpStatusCode.NoContent),
+            _ => throw new InvalidOperationException(request.RequestUri.AbsolutePath),
+        });
+        HttpResponseMessage Record(HttpRequestMessage request)
+        {
+            requested.Add(request.RequestUri!.Query);
+            return Json("""{"items":[],"today":"2027-03-10","timezone":"Europe/Istanbul","as_of":"2027-03-10T12:00:00.000Z"}""");
+        }
+        using var controller = new ClientController(new MemoryCredentials(), "https://tasks.example.test", uri => new OutpostApi(uri, handler));
+        async Task<string[]> Requests(Func<Task> action)
+        {
+            requested.Clear();
+            await action();
+            Assert.Null(controller.State.Error);
+            return [.. requested];
+        }
+        await controller.RestoreAsync();
+        Assert.Equal(TaskTab.Today, controller.State.Tab);
+        Assert.Equal(["All tags", "#çay (0)", "#home (2)"], controller.State.TagOptions.Select(option => option.Label));
+        Assert.Null(controller.State.TagHint);
+        await controller.PreviewAsync("Feed cat #home #pets");
+        Assert.Equal("#home #pets", controller.State.Preview!.TagsLabel);
+
+        Assert.Empty(await Requests(() => controller.SelectTabAsync(TaskTab.Tags)));
+        Assert.Equal(["#çay (0)", "#home (2)"], controller.State.TagOptions.Select(option => option.Label));
+        Assert.Equal("Choose a tag to see its overdue, today, and upcoming tasks.", controller.State.TagHint);
+        Assert.Equal(["?view=overdue&tag=%C3%A7ay", "?view=today&tag=%C3%A7ay", "?view=upcoming&tag=%C3%A7ay"],
+            await Requests(() => controller.SelectTagAsync("çay")));
+        Assert.Null(controller.State.TagHint);
+        Assert.Equal(["?view=upcoming&tag=%C3%A7ay"], await Requests(() => controller.SelectTabAsync(TaskTab.Upcoming)));
+        Assert.Equal(["?view=history&tag=%C3%A7ay"], await Requests(() => controller.SelectTabAsync(TaskTab.History)));
+        Assert.Equal(["?view=history"], await Requests(() => controller.SelectTagAsync(null)));
+        Assert.Equal(["?view=overdue&tag=home", "?view=today&tag=home", "?view=upcoming&tag=home"],
+            await Requests(() => controller.OpenTagAsync("home")));
+        Assert.Equal((TaskTab.Tags, "home"), (controller.State.Tab, controller.State.Tag));
+
+        await controller.LogoutAsync();
+        Assert.Equal((TaskTab.Today, null, null), (controller.State.Tab, controller.State.Tag, controller.State.Tags));
+    }
+
+    [Fact]
+    public void TagsTabExplainsHowToAddATagAndKeepsAnUnlistedSelection()
+    {
+        Assert.StartsWith("No tags yet. Add one to a task with #", new ClientState(Tab: TaskTab.Tags, Tags: []).TagHint);
+        Assert.False(new ClientState(Tags: []).ShowTagFilter);
+        var stale = new ClientState(Tag: "old", Tags: [new("home", 1)]);
+        Assert.True(stale.ShowTagFilter);
+        Assert.Equal(["All tags", "#old", "#home (1)"], stale.TagOptions.Select(option => option.Label));
     }
 
     [Fact]

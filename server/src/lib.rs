@@ -11,6 +11,7 @@ mod oidc;
 mod parser;
 mod schedule;
 mod storage;
+mod tags;
 mod task_api;
 
 use std::sync::Arc;
@@ -104,6 +105,7 @@ fn router(state: AppState) -> Router {
             "/api/v1/occurrences/{id}/complete",
             post(task_api::complete),
         )
+        .route("/api/v1/tags", get(task_api::list_tags))
         .fallback(assets)
         .layer(axum::middleware::from_fn(log_request))
         .layer(DefaultBodyLimit::max(16 * 1024))

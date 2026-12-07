@@ -49,6 +49,13 @@ async function addTask(page: Page, text: string) {
   await expect(page.getByLabel("What needs doing?")).toHaveValue("");
 }
 
+async function openTab(page: Page, name: string) {
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByRole("button", { name, exact: true })
+    .click();
+}
+
 function taskItem(page: Page, section: string, title: string) {
   return page
     .getByRole("list", { name: section, exact: true })
@@ -89,7 +96,7 @@ test.describe
     await expect(page.getByRole("alert")).toContainText("bootstrap secret");
     await signIn(page, "admin", true);
     await expect(
-      page.getByRole("heading", { name: "Tasks", exact: true }),
+      page.getByRole("heading", { name: "Due now", exact: true }),
     ).toBeVisible();
     await confirmTimezone(page);
 
@@ -143,6 +150,11 @@ test.describe
     );
     await expect(page.getByText(/Next:/)).toHaveCount(0);
     await expect(task).toHaveCount(0);
+    await openTab(page, "History");
+    await expect(
+      page.getByRole("heading", { name: "Task history", exact: true }),
+    ).toBeVisible();
+    await expect(page.getByLabel("What needs doing?")).toHaveCount(0);
     const completed = taskItem(page, "History", "Take the bins out");
     await expect(completed).toContainText("Completed");
     await expect(completed.locator("time").last()).toHaveAttribute(
@@ -150,10 +162,12 @@ test.describe
       /^2027-03-10T12:00:00(\.000)?Z$/,
     );
     await page.reload();
+    await openTab(page, "History");
     await expect(completed.locator("time").last()).toHaveAttribute(
       "datetime",
       /^2027-03-10T12:00:00(\.000)?Z$/,
     );
+    await openTab(page, "Today");
 
     preview = await previewTask(page, "Call the bank tomorrow");
     await expect(preview.locator("time")).toHaveAttribute(
@@ -180,6 +194,10 @@ test.describe
       "Preview the task again",
     );
     await expect(preview).toHaveCount(0);
+    await openTab(page, "Upcoming");
+    await expect(
+      page.getByRole("heading", { name: "Upcoming tasks", exact: true }),
+    ).toBeVisible();
     await expect(taskItem(page, "Upcoming", "Call the bank")).toHaveCount(0);
 
     await page.getByRole("button", { name: "Profile", exact: true }).click();
@@ -247,7 +265,7 @@ test.describe
       await expect(user).toContainText("active");
       await signIn(memberPage, "member");
       await expect(
-        memberPage.getByRole("heading", { name: "Tasks", exact: true }),
+        memberPage.getByRole("heading", { name: "Due now", exact: true }),
       ).toBeVisible();
       await expect(
         memberPage.getByRole("button", { name: "Users", exact: true }),
@@ -259,10 +277,10 @@ test.describe
       ).toBeVisible();
       expect((await member.request.get("/api/v1/users")).status()).toBe(403);
       await adminPage
-        .getByRole("button", { name: "Tasks", exact: true })
+        .getByRole("button", { name: "Today", exact: true })
         .click();
       await expect(
-        adminPage.getByRole("heading", { name: "Tasks", exact: true }),
+        adminPage.getByRole("heading", { name: "Due now", exact: true }),
       ).toBeVisible();
       await expect(
         adminPage.getByText("Member private task", { exact: true }),
@@ -322,12 +340,17 @@ test.describe
         "datetime",
         "2027-03-10",
       );
+      await openTab(page, "Upcoming");
+      await expect(
+        page.getByRole("heading", { name: "Upcoming tasks", exact: true }),
+      ).toBeVisible();
       await expect(taskItem(page, "Upcoming", "Water the plants")).toHaveCount(
         0,
       );
 
       await setClock(request, "2027-03-13T12:00:00Z");
       await page.reload();
+      await openTab(page, "History");
       const missed = taskItem(page, "History", "Water the plants");
       await expect(missed).toHaveCount(1);
       await expect(missed).toContainText("Not done");
@@ -336,6 +359,7 @@ test.describe
         "datetime",
         "2027-03-10",
       );
+      await openTab(page, "Today");
       await expect(today).toHaveCount(1);
       await expect(today.locator("time")).toHaveAttribute(
         "datetime",
@@ -382,7 +406,12 @@ test.describe
         "2027-03-10",
       );
       await expect(taskItem(page, "Today", "Stretch")).toHaveCount(0);
+      await openTab(page, "History");
+      await expect(
+        page.getByRole("heading", { name: "Task history", exact: true }),
+      ).toBeVisible();
       await expect(taskItem(page, "History", "Stretch")).toHaveCount(0);
+      await openTab(page, "Today");
       await overdue
         .getByRole("button", { name: "Complete Stretch", exact: true })
         .click();
@@ -393,15 +422,118 @@ test.describe
         "2027-03-14",
       );
       await expect(overdue).toHaveCount(0);
+      await openTab(page, "Upcoming");
       const next = taskItem(page, "Upcoming", "Stretch");
       await expect(next.locator("time")).toHaveAttribute(
         "datetime",
         "2027-03-14",
       );
       await expect(next.getByRole("button")).toHaveCount(0);
+      await openTab(page, "History");
       await expect(taskItem(page, "History", "Stretch")).toContainText(
         "Completed",
       );
+    } finally {
+      await context.close();
+    }
+  });
+
+  test("hashtags tag tasks, filter every tab, and open the Tags tab", async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ storageState: adminStorage });
+    try {
+      const page = await context.newPage();
+      await page.goto("/");
+      await openTab(page, "Tags");
+      await expect(
+        page.getByText("No tags yet.", { exact: false }),
+      ).toBeVisible();
+      await openTab(page, "Today");
+      await expect(page.getByLabel("Tag", { exact: true })).toHaveCount(0);
+
+      const preview = await previewTask(
+        page,
+        "Water plant every day #home #Garden",
+      );
+      await expect(
+        preview.getByText("Water plant", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        preview.getByText("#garden #home", { exact: true }),
+      ).toBeVisible();
+      await preview
+        .getByRole("button", { name: "Confirm task", exact: true })
+        .click();
+      await expect(preview).toHaveCount(0);
+      const untagged = await previewTask(page, "Read a book");
+      await expect(untagged.getByText("None", { exact: true })).toBeVisible();
+      await untagged
+        .getByRole("button", { name: "Confirm task", exact: true })
+        .click();
+      await expect(untagged).toHaveCount(0);
+      await addTask(page, "Pay invoice #42 tomorrow #home");
+
+      const water = taskItem(page, "Today", "Water plant");
+      await expect(
+        water.getByRole("button", { name: "Show tasks tagged home" }),
+      ).toHaveText("#home");
+      await expect(taskItem(page, "Today", "Read a book")).toBeVisible();
+      const filter = page.getByLabel("Tag", { exact: true });
+      await expect(
+        filter.locator("option", { hasText: "#home (2)" }),
+      ).toHaveCount(1);
+      await filter.focus();
+      await filter.selectOption("home");
+      await expect(taskItem(page, "Today", "Read a book")).toHaveCount(0);
+      await expect(filter).toBeFocused();
+      await expect(water).toBeVisible();
+
+      await openTab(page, "Upcoming");
+      await expect(filter).toHaveValue("home");
+      await expect(taskItem(page, "Upcoming", "Pay invoice #42")).toBeVisible();
+      await expect(taskItem(page, "Upcoming", "Stretch")).toHaveCount(0);
+      await filter.selectOption("");
+      await expect(taskItem(page, "Upcoming", "Stretch")).toBeVisible();
+
+      await openTab(page, "Today");
+      await water
+        .getByRole("button", { name: "Complete Water plant", exact: true })
+        .click();
+      await expect(page.getByRole("status").first()).toContainText(
+        "Completed Water plant.",
+      );
+      await openTab(page, "History");
+      await filter.selectOption("garden");
+      await expect(taskItem(page, "History", "Water plant")).toContainText(
+        "Completed",
+      );
+      await expect(taskItem(page, "History", "Take the bins out")).toHaveCount(
+        0,
+      );
+
+      await taskItem(page, "History", "Water plant")
+        .getByRole("button", { name: "Show tasks tagged home" })
+        .click();
+      await expect(
+        page.getByRole("heading", { name: "Tasks by tag", exact: true }),
+      ).toBeVisible();
+      await expect(filter).toHaveValue("home");
+      await expect(
+        page.getByText("Nothing overdue.", { exact: true }),
+      ).toBeVisible();
+      await expect(taskItem(page, "Today", "Water plant")).toHaveCount(0);
+      await expect(taskItem(page, "Upcoming", "Pay invoice #42")).toBeVisible();
+      await expect(taskItem(page, "Upcoming", "Read a book")).toHaveCount(0);
+
+      await page.reload();
+      await openTab(page, "Tags");
+      await expect(
+        page.getByText(
+          "Choose a tag to see its overdue, today, and upcoming tasks.",
+        ),
+      ).toBeVisible();
+      await expect(page.getByLabel("Tag", { exact: true })).toHaveValue("");
     } finally {
       await context.close();
     }
@@ -449,7 +581,7 @@ test.describe
       });
       await signIn(page, "admin");
       await expect(
-        page.getByRole("heading", { name: "Tasks", exact: true }),
+        page.getByRole("heading", { name: "Due now", exact: true }),
       ).toBeVisible();
       expect(callback).not.toBe("");
       expect(

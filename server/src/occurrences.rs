@@ -48,6 +48,7 @@ pub struct OccurrenceRow {
     interval_count: Option<i64>,
     interval_unit: Option<Unit>,
     timezone: Option<String>,
+    tags: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -63,12 +64,14 @@ pub struct Occurrence {
     pub closed_at: Option<String>,
     pub closure_reason: Option<ClosureReason>,
     pub recurrence: Option<Recurrence>,
+    pub tags: Vec<String>,
 }
 
 impl From<OccurrenceRow> for Occurrence {
     fn from(row: OccurrenceRow) -> Self {
         Self {
             recurrence: Recurrence::from_parts(row.mode, row.interval_count, row.interval_unit),
+            tags: crate::tags::split(row.tags),
             id: row.id,
             definition_id: row.definition_id,
             revision_id: row.revision_id,
@@ -83,10 +86,15 @@ impl From<OccurrenceRow> for Occurrence {
     }
 }
 
-pub const OCCURRENCE_SELECT: &str = "SELECT o.id, o.definition_id, o.revision_id, \
-    o.title_snapshot, o.due_date, o.status, o.created_at, o.completed_at, o.closed_at, \
-    o.closure_reason, r.mode, r.interval_count, r.interval_unit, r.timezone \
-    FROM task_occurrences o JOIN schedule_revisions r ON r.id = o.revision_id";
+pub fn occurrence_select() -> String {
+    format!(
+        "SELECT o.id, o.definition_id, o.revision_id, o.title_snapshot, o.due_date, o.status, \
+         o.created_at, o.completed_at, o.closed_at, o.closure_reason, r.mode, r.interval_count, \
+         r.interval_unit, r.timezone, {} AS tags \
+         FROM task_occurrences o JOIN schedule_revisions r ON r.id = o.revision_id",
+        crate::tags::OCCURRENCE_TAGS
+    )
+}
 
 pub fn conflict(code: &'static str, message: &'static str) -> AppError {
     AppError::new(axum::http::StatusCode::CONFLICT, code, message)
@@ -278,6 +286,7 @@ async fn transition(
     .bind(latest)
     .execute(&mut **tx)
     .await?;
+    crate::tags::snapshot(tx, owner, &revision.definition_id, &id).await?;
     sqlx::query("UPDATE schedule_revisions SET next_index = next_index + 1 WHERE id = ?")
         .bind(&revision.id)
         .execute(&mut **tx)
@@ -327,7 +336,8 @@ pub async fn find(
     id: &str,
 ) -> AppResult<Option<OccurrenceRow>> {
     Ok(sqlx::query_as(&format!(
-        "{OCCURRENCE_SELECT} WHERE o.id = ? AND o.owner_id = ?"
+        "{} WHERE o.id = ? AND o.owner_id = ?",
+        occurrence_select()
     ))
     .bind(id)
     .bind(owner)
@@ -385,12 +395,13 @@ async fn successor(
     executor: impl sqlx::SqliteExecutor<'_>,
     id: &str,
 ) -> AppResult<Option<OccurrenceRow>> {
-    Ok(
-        sqlx::query_as(&format!("{OCCURRENCE_SELECT} WHERE o.predecessor_id = ?"))
-            .bind(id)
-            .fetch_optional(executor)
-            .await?,
-    )
+    Ok(sqlx::query_as(&format!(
+        "{} WHERE o.predecessor_id = ?",
+        occurrence_select()
+    ))
+    .bind(id)
+    .fetch_optional(executor)
+    .await?)
 }
 
 /// Completes a pending occurrence once; repeats return the first result.
@@ -473,6 +484,7 @@ pub async fn complete(
                 "The next date is outside the supported calendar",
             )
         })?;
+        let successor_id = uuid::Uuid::new_v4().to_string();
         sqlx::query(
             "INSERT INTO task_occurrences (id, definition_id, revision_id, owner_id, \
              title_snapshot, due_date, status, created_at, predecessor_id) \
@@ -480,13 +492,14 @@ pub async fn complete(
              FROM task_occurrences o JOIN task_definitions d ON d.id = o.definition_id \
              WHERE o.id = ?",
         )
-        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&successor_id)
         .bind(schedule::format_date(due))
         .bind(&completed_at)
         .bind(id)
         .bind(id)
         .execute(&mut *tx)
         .await?;
+        crate::tags::snapshot(&mut tx, owner, &definition, &successor_id).await?;
     } else if row.mode == Mode::Fixed {
         next_due_date = next_fixed_date(&mut *tx, &row.revision_id).await?;
     }

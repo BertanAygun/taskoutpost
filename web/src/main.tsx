@@ -14,6 +14,8 @@ import {
   type OccurrenceList,
   type Preview,
   type Status,
+  type TagList,
+  type TagSummary,
   type User,
   type NativeRequest,
 } from "./api";
@@ -234,8 +236,22 @@ type WorkspaceProps = {
   clearError: () => void;
 };
 
+type TaskTab = "today" | "upcoming" | "history" | "tags";
+type Tab = TaskTab | "profile" | "users";
+
+const tabLabels: Record<Tab, string> = {
+  today: "Today",
+  upcoming: "Upcoming",
+  history: "History",
+  tags: "Tags",
+  profile: "Profile",
+  users: "Users",
+};
+
 function Workspace({ me, setMe, onError, clearError }: WorkspaceProps) {
-  const [tab, setTab] = useState<"tasks" | "profile" | "users">("tasks");
+  const [tab, setTab] = useState<Tab>("today");
+  // Shared by every task tab; it lives here so it clears on sign-out.
+  const [tag, setTag] = useState("");
   const [busy, setBusy] = useState(false);
   async function signOut() {
     clearError();
@@ -253,38 +269,23 @@ function Workspace({ me, setMe, onError, clearError }: WorkspaceProps) {
       setBusy(false);
     }
   }
+  const tabs: Tab[] = ["today", "upcoming", "history", "tags", "profile"];
+  if (me.user.role === "admin") tabs.push("users");
   return (
     <>
       <nav aria-label="Main navigation">
-        <button
-          aria-current={tab === "tasks" ? "page" : undefined}
-          onClick={() => {
-            clearError();
-            setTab("tasks");
-          }}
-        >
-          Tasks
-        </button>
-        <button
-          aria-current={tab === "profile" ? "page" : undefined}
-          onClick={() => {
-            clearError();
-            setTab("profile");
-          }}
-        >
-          Profile
-        </button>
-        {me.user.role === "admin" && (
+        {tabs.map((item) => (
           <button
-            aria-current={tab === "users" ? "page" : undefined}
+            key={item}
+            aria-current={tab === item ? "page" : undefined}
             onClick={() => {
               clearError();
-              setTab("users");
+              setTab(item);
             }}
           >
-            Users
+            {tabLabels[item]}
           </button>
-        )}
+        ))}
         <button
           className="signout"
           onClick={() => void signOut()}
@@ -293,7 +294,31 @@ function Workspace({ me, setMe, onError, clearError }: WorkspaceProps) {
           Sign out
         </button>
       </nav>
-      {tab === "tasks" ? (
+      {tab === "profile" ? (
+        <Profile
+          me={me}
+          onUser={(user) => setMe({ ...me, user })}
+          onError={onError}
+          clearError={clearError}
+        />
+      ) : tab === "users" ? (
+        me.user.role === "admin" && (
+          <Users
+            me={me}
+            onUser={(user) => {
+              if (user.id === me.user.id) {
+                if (user.status !== "active") setMe(null);
+                else {
+                  setMe({ ...me, user });
+                  if (user.role !== "admin") setTab("today");
+                }
+              }
+            }}
+            onError={onError}
+            clearError={clearError}
+          />
+        )
+      ) : (
         <>
           {!me.user.timezone && (
             <TimezonePrompt
@@ -303,37 +328,23 @@ function Workspace({ me, setMe, onError, clearError }: WorkspaceProps) {
               clearError={clearError}
             />
           )}
-          <TaskList
+          <TaskView
             key={me.user.timezone ?? ""}
+            tab={tab}
+            tag={tag}
+            onTag={setTag}
+            onOpenTag={(name) => {
+              clearError();
+              setTag(name);
+              setTab("tags");
+            }}
             csrf={me.csrf_token}
             timezone={me.user.timezone ?? null}
             onError={onError}
             clearError={clearError}
           />
         </>
-      ) : tab === "profile" ? (
-        <Profile
-          me={me}
-          onUser={(user) => setMe({ ...me, user })}
-          onError={onError}
-          clearError={clearError}
-        />
-      ) : me.user.role === "admin" ? (
-        <Users
-          me={me}
-          onUser={(user) => {
-            if (user.id === me.user.id) {
-              if (user.status !== "active") setMe(null);
-              else {
-                setMe({ ...me, user });
-                if (user.role !== "admin") setTab("tasks");
-              }
-            }
-          }}
-          onError={onError}
-          clearError={clearError}
-        />
-      ) : null}
+      )}
     </>
   );
 }
@@ -382,9 +393,22 @@ function TimezonePrompt({
   );
 }
 
-const views = ["overdue", "today", "upcoming", "undated", "history"] as const;
-type View = (typeof views)[number];
-type Lists = Record<View, Occurrence[]>;
+type View = "overdue" | "today" | "upcoming" | "undated" | "history";
+type Lists = Partial<Record<View, Occurrence[]>>;
+
+const tabViews: Record<TaskTab, View[]> = {
+  today: ["overdue", "today", "undated"],
+  upcoming: ["upcoming"],
+  history: ["history"],
+  tags: ["overdue", "today", "upcoming"],
+};
+
+const tabHeadings: Record<TaskTab, string> = {
+  today: "Due now",
+  upcoming: "Upcoming tasks",
+  history: "Task history",
+  tags: "Tasks by tag",
+};
 
 const confirmErrors: Record<string, string> = {
   timezone_changed:
@@ -396,18 +420,31 @@ const confirmErrors: Record<string, string> = {
     "The due date is now in the past. Preview the task again to pick a new date.",
 };
 
-function TaskList({
+function TaskView({
+  tab,
+  tag,
+  onTag,
+  onOpenTag,
   csrf,
   timezone,
   onError,
   clearError,
 }: {
+  tab: TaskTab;
+  tag: string;
+  onTag: (tag: string) => void;
+  onOpenTag: (tag: string) => void;
   csrf: string;
   timezone: string | null;
   onError: (error: unknown) => void;
   clearError: () => void;
 }) {
-  const [lists, setLists] = useState<Lists | null>(null);
+  // Lists are tagged with the tab and filter they were loaded for, so a
+  // refresh keeps the current rows while a tab or filter change shows loading.
+  const [loaded, setLoaded] = useState<{ key: string; lists: Lists } | null>(
+    null,
+  );
+  const [tags, setTags] = useState<TagSummary[]>([]);
   const [loadError, setLoadError] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [text, setText] = useState("");
@@ -417,21 +454,26 @@ function TaskList({
   const [busy, setBusy] = useState<"preview" | "confirm" | null>(null);
   const [completing, setCompleting] = useState<string | null>(null);
   const [notice, setNotice] = useState<ReactNode>(null);
+  const key = `${tab}\n${tag}`;
   useEffect(() => {
     let cancelled = false;
     setLoadError(false);
-    Promise.all(
-      views.map((view) =>
-        request<OccurrenceList>(`/api/v1/occurrences?view=${view}`),
+    const wanted = tab === "tags" && !tag ? [] : tabViews[tab];
+    const filter = tag ? `&tag=${encodeURIComponent(tag)}` : "";
+    Promise.all([
+      request<TagList>("/api/v1/tags"),
+      ...wanted.map((view) =>
+        request<OccurrenceList>(`/api/v1/occurrences?view=${view}${filter}`),
       ),
-    )
-      .then((results) => {
+    ])
+      .then(([tagList, ...results]) => {
         if (cancelled) return;
-        const loaded = {} as Lists;
-        views.forEach((view, index) => {
-          loaded[view] = results[index].items;
+        const lists: Lists = {};
+        wanted.forEach((view, index) => {
+          lists[view] = results[index].items;
         });
-        setLists(loaded);
+        setTags(tagList.items);
+        setLoaded({ key, lists });
       })
       .catch((error: unknown) => {
         if (!cancelled) {
@@ -444,8 +486,10 @@ function TaskList({
     };
     // The callback only reports errors; retry and mutations drive loading.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [attempt]);
+  }, [key, attempt]);
+  useEffect(() => setNotice(null), [tab]);
 
+  const lists = loaded?.key === key ? loaded.lists : null;
   const refresh = () => setAttempt((n) => n + 1);
 
   function discardPreview() {
@@ -483,6 +527,7 @@ function TaskList({
       due_date: preview.due_date,
       timezone: preview.timezone,
       recurrence: preview.recurrence,
+      tags: preview.tags,
     };
     try {
       const created = await request<Created>("/api/v1/task-definitions", {
@@ -536,13 +581,38 @@ function TaskList({
     }
   }
 
-  function pending(label: string, items: Occurrence[], empty: string) {
+  function tagButtons(item: Occurrence) {
+    if (item.tags.length === 0) return null;
+    return (
+      <p className="tags">
+        {item.tags.map((name) => (
+          <button
+            key={name}
+            className="tag"
+            aria-label={`Show tasks tagged ${name}`}
+            onClick={() => onOpenTag(name)}
+          >
+            #{name}
+          </button>
+        ))}
+      </p>
+    );
+  }
+
+  function pending(
+    label: string,
+    items: Occurrence[],
+    empty: string,
+    heading = true,
+  ) {
     const due = label !== "Upcoming";
     return (
       <>
-        <h3>
-          {label} <span className="count">{items.length}</span>
-        </h3>
+        {heading && (
+          <h3>
+            {label} <span className="count">{items.length}</span>
+          </h3>
+        )}
         {items.length === 0 && <p className="hint">{empty}</p>}
         <ul className="task-list" aria-label={label}>
           {items.map((item) => (
@@ -563,6 +633,7 @@ function TaskList({
                     <> | {recurrenceLabel(item.recurrence)}</>
                   )}
                 </p>
+                {tagButtons(item)}
               </div>
               {due && (
                 <button
@@ -581,9 +652,235 @@ function TaskList({
     );
   }
 
+  function history(items: Occurrence[]) {
+    return (
+      <>
+        {items.length === 0 && (
+          <p className="hint">Finished and missed tasks will stay here.</p>
+        )}
+        <ul className="task-list history" aria-label="History">
+          {items.map((item) => (
+            <li key={item.id} className={item.status}>
+              <div>
+                <strong>{item.title}</strong>
+                <p className="hint">
+                  <span className={`badge ${item.status}`}>
+                    {statusLabels[item.status]}
+                  </span>
+                  {item.due_date && (
+                    <>
+                      {" "}
+                      | Due <DateOnly value={item.due_date} />
+                    </>
+                  )}
+                  {item.completed_at ? (
+                    <>
+                      {" "}
+                      | Completed <DateTime value={item.completed_at} />
+                    </>
+                  ) : (
+                    item.closed_at && (
+                      <>
+                        {" "}
+                        | Closed <DateTime value={item.closed_at} />
+                      </>
+                    )
+                  )}
+                  {item.recurrence && (
+                    <> | {recurrenceLabel(item.recurrence)}</>
+                  )}
+                </p>
+                {tagButtons(item)}
+              </div>
+            </li>
+          ))}
+        </ul>
+      </>
+    );
+  }
+
+  function tagFilter() {
+    const known = tags.some((item) => item.name === tag);
+    if (tags.length === 0 && !tag) {
+      return tab === "tags" ? (
+        <p className="hint">
+          No tags yet. Add one to a task with #, for example "Water the plants
+          every 3 days #home".
+        </p>
+      ) : null;
+    }
+    return (
+      <div className="tag-filter">
+        <label htmlFor="tag-filter">Tag</label>
+        <select
+          id="tag-filter"
+          value={tag}
+          onChange={(event) => {
+            clearError();
+            onTag(event.target.value);
+          }}
+        >
+          {tab === "tags" ? (
+            <option value="" disabled>
+              Choose a tag
+            </option>
+          ) : (
+            <option value="">All tags</option>
+          )}
+          {tag && !known && <option value={tag}>#{tag}</option>}
+          {tags.map((item) => (
+            <option key={item.name} value={item.name}>
+              #{item.name} ({item.pending})
+            </option>
+          ))}
+        </select>
+      </div>
+    );
+  }
+
+  function entry() {
+    return (
+      <>
+        {timezone ? (
+          <form
+            className="task-form"
+            onSubmit={(event) => void showPreview(event)}
+          >
+            <div>
+              <label htmlFor="task-text">What needs doing?</label>
+              <input
+                id="task-text"
+                value={text}
+                maxLength={500}
+                required
+                readOnly={busy !== null}
+                aria-describedby="task-text-hint"
+                onChange={(event) => {
+                  setText(event.target.value);
+                  discardPreview();
+                }}
+                placeholder="Water the plants every 3 days #home"
+              />
+            </div>
+            <button disabled={busy !== null || !text.trim()}>
+              {busy === "preview" ? "Checking..." : "Preview"}
+            </button>
+          </form>
+        ) : (
+          <p className="hint">
+            Confirm your timezone above to add tasks with due dates.
+          </p>
+        )}
+        {timezone && (
+          <p className="hint" id="task-text-hint">
+            Add a date such as "tomorrow" or "2027-03-14", and "every 3 days" or
+            "every! 2 weeks" (counted from completion) to repeat. Add #tags such
+            as #home to group tasks.
+          </p>
+        )}
+        {preview && (
+          <section className="preview" aria-label="Task preview">
+            <h3>Check before adding</h3>
+            <dl>
+              <dt>Title</dt>
+              <dd>{preview.title}</dd>
+              <dt>Due</dt>
+              <dd>
+                <DateOnly value={preview.due_date} />
+              </dd>
+              <dt>Repeats</dt>
+              <dd>
+                {preview.recurrence
+                  ? recurrenceLabel(preview.recurrence)
+                  : "Does not repeat"}
+              </dd>
+              <dt>Tags</dt>
+              <dd>
+                {preview.tags.length > 0
+                  ? preview.tags.map((name) => `#${name}`).join(" ")
+                  : "None"}
+              </dd>
+            </dl>
+            {preview.warnings.includes("due_date_defaulted_to_today") && (
+              <p className="message warning">
+                No date was given, so this task is due today.
+              </p>
+            )}
+            {preview.recurrence && (
+              <>
+                <h4 id="preview-dates">Upcoming dates</h4>
+                <ol aria-labelledby="preview-dates">
+                  {preview.dates.map((date) => (
+                    <li key={date.date}>
+                      <DateOnly value={date.date} />
+                      {date.conditional && (
+                        <span className="conditional">
+                          {" "}
+                          (after the previous one is completed)
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              </>
+            )}
+            <div className="actions">
+              <button disabled={busy !== null} onClick={() => void confirm()}>
+                {busy === "confirm" ? "Adding..." : "Confirm task"}
+              </button>
+              <button
+                className="secondary"
+                disabled={busy !== null}
+                onClick={discardPreview}
+              >
+                Cancel
+              </button>
+            </div>
+          </section>
+        )}
+      </>
+    );
+  }
+
+  function content(lists: Lists) {
+    const list = (view: View) => lists[view] ?? [];
+    switch (tab) {
+      case "today":
+        return (
+          <>
+            {pending("Overdue", list("overdue"), "Nothing overdue.")}
+            {pending("Today", list("today"), "Nothing due today.")}
+            {list("undated").length > 0 &&
+              pending("Undated", list("undated"), "")}
+          </>
+        );
+      case "upcoming":
+        return pending(
+          "Upcoming",
+          list("upcoming"),
+          "Nothing scheduled ahead.",
+          false,
+        );
+      case "history":
+        return history(list("history"));
+      case "tags":
+        return tag ? (
+          <>
+            {pending("Overdue", list("overdue"), "Nothing overdue.")}
+            {pending("Today", list("today"), "Nothing due today.")}
+            {pending("Upcoming", list("upcoming"), "Nothing scheduled ahead.")}
+          </>
+        ) : tags.length > 0 ? (
+          <p className="hint">
+            Choose a tag to see its overdue, today, and upcoming tasks.
+          </p>
+        ) : null;
+    }
+  }
+
   return (
     <section className="card">
-      <h2>Tasks</h2>
+      <h2>{tabHeadings[tab]}</h2>
       <div role="status" aria-live="polite">
         {notice && <p className="message">{notice}</p>}
       </div>
@@ -596,144 +893,17 @@ function TaskList({
         >
           Retry loading tasks
         </button>
-      ) : lists === null ? (
-        <p role="status">Loading tasks...</p>
       ) : (
+        // The filter and entry form stay mounted while lists reload so
+        // keyboard focus is not lost when the tag changes.
         <>
-          {timezone ? (
-            <form
-              className="task-form"
-              onSubmit={(event) => void showPreview(event)}
-            >
-              <div>
-                <label htmlFor="task-text">What needs doing?</label>
-                <input
-                  id="task-text"
-                  value={text}
-                  maxLength={500}
-                  required
-                  readOnly={busy !== null}
-                  aria-describedby="task-text-hint"
-                  onChange={(event) => {
-                    setText(event.target.value);
-                    discardPreview();
-                  }}
-                  placeholder="Water the plants every 3 days"
-                />
-              </div>
-              <button disabled={busy !== null || !text.trim()}>
-                {busy === "preview" ? "Checking..." : "Preview"}
-              </button>
-            </form>
+          {loaded && tagFilter()}
+          {tab === "today" && entry()}
+          {lists === null ? (
+            <p role="status">Loading tasks...</p>
           ) : (
-            <p className="hint">
-              Confirm your timezone above to add tasks with due dates.
-            </p>
+            content(lists)
           )}
-          {timezone && (
-            <p className="hint" id="task-text-hint">
-              Add a date such as "tomorrow" or "2027-03-14", and "every 3 days"
-              or "every! 2 weeks" (counted from completion) to repeat.
-            </p>
-          )}
-          {preview && (
-            <section className="preview" aria-label="Task preview">
-              <h3>Check before adding</h3>
-              <dl>
-                <dt>Title</dt>
-                <dd>{preview.title}</dd>
-                <dt>Due</dt>
-                <dd>
-                  <DateOnly value={preview.due_date} />
-                </dd>
-                <dt>Repeats</dt>
-                <dd>
-                  {preview.recurrence
-                    ? recurrenceLabel(preview.recurrence)
-                    : "Does not repeat"}
-                </dd>
-              </dl>
-              {preview.warnings.includes("due_date_defaulted_to_today") && (
-                <p className="message warning">
-                  No date was given, so this task is due today.
-                </p>
-              )}
-              {preview.recurrence && (
-                <>
-                  <h4 id="preview-dates">Upcoming dates</h4>
-                  <ol aria-labelledby="preview-dates">
-                    {preview.dates.map((date) => (
-                      <li key={date.date}>
-                        <DateOnly value={date.date} />
-                        {date.conditional && (
-                          <span className="conditional">
-                            {" "}
-                            (after the previous one is completed)
-                          </span>
-                        )}
-                      </li>
-                    ))}
-                  </ol>
-                </>
-              )}
-              <div className="actions">
-                <button disabled={busy !== null} onClick={() => void confirm()}>
-                  {busy === "confirm" ? "Adding..." : "Confirm task"}
-                </button>
-                <button
-                  className="secondary"
-                  disabled={busy !== null}
-                  onClick={discardPreview}
-                >
-                  Cancel
-                </button>
-              </div>
-            </section>
-          )}
-          {pending("Overdue", lists.overdue, "Nothing overdue.")}
-          {pending("Today", lists.today, "Nothing due today.")}
-          {pending("Upcoming", lists.upcoming, "Nothing scheduled ahead.")}
-          {lists.undated.length > 0 && pending("Undated", lists.undated, "")}
-          <h3>History</h3>
-          {lists.history.length === 0 && (
-            <p className="hint">Finished and missed tasks will stay here.</p>
-          )}
-          <ul className="task-list history" aria-label="History">
-            {lists.history.map((item) => (
-              <li key={item.id} className={item.status}>
-                <div>
-                  <strong>{item.title}</strong>
-                  <p className="hint">
-                    <span className={`badge ${item.status}`}>
-                      {statusLabels[item.status]}
-                    </span>
-                    {item.due_date && (
-                      <>
-                        {" "}
-                        | Due <DateOnly value={item.due_date} />
-                      </>
-                    )}
-                    {item.completed_at ? (
-                      <>
-                        {" "}
-                        | Completed <DateTime value={item.completed_at} />
-                      </>
-                    ) : (
-                      item.closed_at && (
-                        <>
-                          {" "}
-                          | Closed <DateTime value={item.closed_at} />
-                        </>
-                      )
-                    )}
-                    {item.recurrence && (
-                      <> | {recurrenceLabel(item.recurrence)}</>
-                    )}
-                  </p>
-                </div>
-              </li>
-            ))}
-          </ul>
         </>
       )}
     </section>

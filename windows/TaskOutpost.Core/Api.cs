@@ -50,8 +50,10 @@ public sealed record PreviewDate(DateOnly Date, bool Conditional)
 {
     public string Label => Conditional ? $"{DateText.Format(Date)} (depends on completion)" : DateText.Format(Date);
 }
-public sealed record Preview(string Title, DateOnly DueDate, Recurrence? Recurrence, string Timezone, DateOnly Today, string[] Warnings, PreviewDate[] Dates)
+public sealed record Preview(string Title, DateOnly DueDate, Recurrence? Recurrence, string Timezone, DateOnly Today, string[] Warnings, PreviewDate[] Dates, string[]? Tags = null)
 {
+    public string[] Tags { get; init; } = Tags ?? [];
+    public string TagsLabel => TagText.Format(Tags) is { Length: > 0 } text ? text : "None";
     public string DueLabel => $"Due: {DateText.Format(DueDate)}"
         + (Warnings.Contains("due_date_defaulted_to_today") ? " (defaulted to today)" : "");
     public string RecurrenceLabel => Recurrence?.Label ?? "Does not repeat";
@@ -59,8 +61,12 @@ public sealed record Preview(string Title, DateOnly DueDate, Recurrence? Recurre
 
 public sealed record Occurrence(
     string Id, string DefinitionId, string RevisionId, string Title, DateOnly? DueDate, OccurrenceStatus Status,
-    DateTimeOffset CreatedAt, DateTimeOffset? CompletedAt, DateTimeOffset? ClosedAt, ClosureReason? ClosureReason, Recurrence? Recurrence)
+    DateTimeOffset CreatedAt, DateTimeOffset? CompletedAt, DateTimeOffset? ClosedAt, ClosureReason? ClosureReason, Recurrence? Recurrence,
+    string[]? Tags = null)
 {
+    public string[] Tags { get; init; } = Tags ?? [];
+    [JsonIgnore]
+    public TagLink[] TagLinks => [.. Tags.Select(name => new TagLink(name))];
     public string DueLabel => DueDate is { } due ? $"Due: {DateText.Format(due)}" : "No due date";
     public string RecurrenceLabel => Recurrence?.Label ?? "";
     public string CompleteLabel => $"Complete {Title}";
@@ -79,10 +85,28 @@ public sealed record Occurrence(
         _ => "",
     };
 }
-public sealed record Definition(string Id, string Title, DateTimeOffset CreatedAt, string? Timezone, Recurrence? Recurrence);
+public sealed record Definition(string Id, string Title, DateTimeOffset CreatedAt, string? Timezone, Recurrence? Recurrence, string[]? Tags = null)
+{
+    public string[] Tags { get; init; } = Tags ?? [];
+}
 public sealed record Created(Definition Definition, Occurrence Occurrence);
 public sealed record OccurrenceList(Occurrence[] Items, DateOnly? Today, string? Timezone, DateTimeOffset AsOf);
 public sealed record Completion(Occurrence Occurrence, Occurrence? NextOccurrence, DateOnly? NextDueDate);
+public sealed record TagSummary(string Name, int Pending)
+{
+    public string Label => $"#{Name} ({Pending})";
+}
+public sealed record TagList(TagSummary[] Items);
+public sealed record TagLink(string Name)
+{
+    public string Label => $"#{Name}";
+    public string OpenLabel => $"Show tasks tagged {Name}";
+}
+
+public static class TagText
+{
+    public static string Format(IEnumerable<string> tags) => string.Join(" ", tags.Select(name => $"#{name}"));
+}
 
 public sealed record Me(User User);
 public sealed record NativeStart(string RequestId, Uri VerificationUri, string VerificationCode, int ExpiresIn, int Interval);
@@ -138,7 +162,8 @@ public interface IOutpostApi : IDisposable
     Task<User> UpdateTimezoneAsync(string timezone, CancellationToken cancellation);
     Task<Preview> PreviewAsync(string text, CancellationToken cancellation);
     Task<Created> CreateDefinitionAsync(Preview preview, Guid idempotencyKey, CancellationToken cancellation);
-    Task<OccurrenceList> OccurrencesAsync(OccurrenceView view, CancellationToken cancellation);
+    Task<OccurrenceList> OccurrencesAsync(OccurrenceView view, string? tag, CancellationToken cancellation);
+    Task<TagList> TagsAsync(CancellationToken cancellation);
     Task<Completion> CompleteAsync(string id, CancellationToken cancellation);
     Task<User[]> UsersAsync(CancellationToken cancellation);
     Task<User> UpdateUserAsync(string id, Role role, AccountStatus status, CancellationToken cancellation);
@@ -199,9 +224,11 @@ public sealed class OutpostApi : IOutpostApi
     public Task<Preview> PreviewAsync(string text, CancellationToken cancellation) => RequiredAsync<Preview>(HttpMethod.Post, "/api/v1/task-previews", new { text }, cancellation);
     public Task<Created> CreateDefinitionAsync(Preview preview, Guid idempotencyKey, CancellationToken cancellation) =>
         RequiredAsync<Created>(HttpMethod.Post, "/api/v1/task-definitions",
-            new { title = preview.Title, due_date = preview.DueDate, timezone = preview.Timezone, recurrence = preview.Recurrence }, cancellation, idempotencyKey);
-    public Task<OccurrenceList> OccurrencesAsync(OccurrenceView view, CancellationToken cancellation) =>
-        RequiredAsync<OccurrenceList>(HttpMethod.Get, $"/api/v1/occurrences?view={view.ToString().ToLowerInvariant()}", null, cancellation);
+            new { title = preview.Title, due_date = preview.DueDate, timezone = preview.Timezone, recurrence = preview.Recurrence, tags = preview.Tags }, cancellation, idempotencyKey);
+    public Task<OccurrenceList> OccurrencesAsync(OccurrenceView view, string? tag, CancellationToken cancellation) =>
+        RequiredAsync<OccurrenceList>(HttpMethod.Get, $"/api/v1/occurrences?view={view.ToString().ToLowerInvariant()}"
+            + (tag is null ? "" : $"&tag={Uri.EscapeDataString(tag)}"), null, cancellation);
+    public Task<TagList> TagsAsync(CancellationToken cancellation) => RequiredAsync<TagList>(HttpMethod.Get, "/api/v1/tags", null, cancellation);
     public Task<Completion> CompleteAsync(string id, CancellationToken cancellation) => RequiredAsync<Completion>(HttpMethod.Post, $"/api/v1/occurrences/{Uri.EscapeDataString(id)}/complete", null, cancellation);
     public Task<User[]> UsersAsync(CancellationToken cancellation) => RequiredAsync<User[]>(HttpMethod.Get, "/api/v1/users", null, cancellation);
     public Task<User> UpdateUserAsync(string id, Role role, AccountStatus status, CancellationToken cancellation) => RequiredAsync<User>(HttpMethod.Patch, $"/api/v1/users/{Uri.EscapeDataString(id)}", new { role, status }, cancellation);

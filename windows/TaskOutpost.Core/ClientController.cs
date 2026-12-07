@@ -12,9 +12,38 @@ public interface ICredentialStore
 
 public sealed record Occurrences(Occurrence[] Overdue, Occurrence[] Today, Occurrence[] Upcoming, Occurrence[] Undated, Occurrence[] History, DateOnly? Date);
 
+public enum TaskTab { Today, Upcoming, History, Tags }
+
+public sealed record TagOption(string? Name, string Label)
+{
+    public override string ToString() => Label;
+}
+
 public sealed record ClientState(
     string Server = "", User? User = null, Occurrences? Occurrences = null, User[]? Users = null,
-    bool Busy = false, NativeStart? Pending = null, string? Error = null, string? Notice = null, Preview? Preview = null);
+    bool Busy = false, NativeStart? Pending = null, string? Error = null, string? Notice = null, Preview? Preview = null,
+    TaskTab Tab = TaskTab.Today, string? Tag = null, TagSummary[]? Tags = null)
+{
+    public bool ShowTagFilter => Tags is { Length: > 0 } || Tag is not null;
+
+    /// <summary>"All tags" is offered everywhere except the Tags tab, which always needs one tag.</summary>
+    public TagOption[] TagOptions
+    {
+        get
+        {
+            var tags = Tags ?? [];
+            var options = new List<TagOption>();
+            if (Tab != TaskTab.Tags) options.Add(new(null, "All tags"));
+            if (Tag is not null && !tags.Any(item => item.Name == Tag)) options.Add(new(Tag, $"#{Tag}"));
+            options.AddRange(tags.Select(item => new TagOption(item.Name, item.Label)));
+            return [.. options];
+        }
+    }
+
+    public string? TagHint => Tab != TaskTab.Tags || Tag is not null || Tags is null ? null
+        : Tags.Length == 0 ? "No tags yet. Add one to a task with #, for example \"Water the plants every 3 days #home\"."
+        : "Choose a tag to see its overdue, today, and upcoming tasks.";
+}
 
 public sealed class ClientController(ICredentialStore credentials, string server, Func<Uri, IOutpostApi>? factory = null) : IDisposable
 {
@@ -49,24 +78,40 @@ public sealed class ClientController(ICredentialStore credentials, string server
     {
         var client = api ?? throw new InvalidOperationException("Please sign in first.");
         var user = await client.MeAsync(cancellation);
+        var (tab, tag) = (State.Tab, State.Tag);
+        var tags = (await client.TagsAsync(cancellation)).Items;
         // Undated (migrated v0.1) tasks and history do not depend on a timezone; dated views do.
-        Occurrence[] overdue = [], dueToday = [], upcoming = [];
+        var dated = user.Timezone is not null;
         DateOnly? date = null;
-        if (user.Timezone is not null)
+        async Task<Occurrence[]> Load(OccurrenceView view, bool wanted)
         {
-            var today = await client.OccurrencesAsync(OccurrenceView.Today, cancellation);
-            overdue = (await client.OccurrencesAsync(OccurrenceView.Overdue, cancellation)).Items;
-            dueToday = today.Items;
-            upcoming = (await client.OccurrencesAsync(OccurrenceView.Upcoming, cancellation)).Items;
-            date = today.Today;
+            if (!wanted) return [];
+            var list = await client.OccurrencesAsync(view, tag, cancellation);
+            date ??= list.Today;
+            return list.Items;
         }
-        var occurrences = new Occurrences(overdue, dueToday, upcoming,
-            (await client.OccurrencesAsync(OccurrenceView.Undated, cancellation)).Items,
-            (await client.OccurrencesAsync(OccurrenceView.History, cancellation)).Items,
-            date);
+        var due = dated && (tab == TaskTab.Today || (tab == TaskTab.Tags && tag is not null));
+        var overdue = await Load(OccurrenceView.Overdue, due);
+        var dueToday = await Load(OccurrenceView.Today, due);
+        var upcoming = await Load(OccurrenceView.Upcoming, dated && (tab == TaskTab.Upcoming || (tab == TaskTab.Tags && tag is not null)));
+        var undated = await Load(OccurrenceView.Undated, tab == TaskTab.Today);
+        var history = await Load(OccurrenceView.History, tab == TaskTab.History);
+        var occurrences = new Occurrences(overdue, dueToday, upcoming, undated, history, dated ? date : null);
         var users = user.Role == Role.Admin ? await client.UsersAsync(cancellation) : [];
-        Set(State with { User = user, Occurrences = occurrences, Users = users });
+        Set(State with { User = user, Occurrences = occurrences, Users = users, Tags = tags });
     }
+
+    /// <summary>Switching tab or tag drops the lists loaded for the previous selection before reloading.</summary>
+    private Task ShowAsync(TaskTab tab, string? tag)
+    {
+        if (State.Busy || api is null || (tab == State.Tab && tag == State.Tag)) return Task.CompletedTask;
+        Set(State with { Tab = tab, Tag = tag, Occurrences = null });
+        return RunAsync(LoadAsync, lifetime.Token);
+    }
+
+    public Task SelectTabAsync(TaskTab tab) => ShowAsync(tab, State.Tag);
+    public Task SelectTagAsync(string? tag) => ShowAsync(State.Tab, string.IsNullOrEmpty(tag) ? null : tag);
+    public Task OpenTagAsync(string tag) => ShowAsync(TaskTab.Tags, tag);
 
     public Task RestoreAsync() => RunAsync(async cancellation =>
     {
