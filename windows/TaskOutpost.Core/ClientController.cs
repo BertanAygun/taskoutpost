@@ -144,7 +144,8 @@ public sealed class ClientController(ICredentialStore credentials, string server
         Set(State with { Preview = null });
     }
 
-    public Task ConfirmPreviewAsync() => RunAsync(async cancellation =>
+    /// <param name="created">Runs once the task exists, before lists reload, so callers can reset entry.</param>
+    public Task ConfirmPreviewAsync(Action? created = null) => RunAsync(async cancellation =>
     {
         var preview = State.Preview ?? throw new InvalidOperationException("Preview the task before confirming it.");
         try
@@ -158,6 +159,7 @@ public sealed class ClientController(ICredentialStore credentials, string server
             throw;
         }
         Set(State with { Preview = null });
+        created?.Invoke();
         await LoadAsync(cancellation);
         Set(State with { Notice = $"Added {preview.Title}." });
     }, lifetime.Token);

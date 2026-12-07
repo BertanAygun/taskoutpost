@@ -95,11 +95,23 @@ class NativeJourneyTest {
         }
         fun confirm(count: Int) {
             compose.onNodeWithText("Confirm").performClick()
-            compose.waitUntil(20_000) {
-                controller.state.value.today.size == count &&
-                    controller.state.value.preview == null &&
-                    !controller.state.value.busy
-            }
+            runCatching {
+                    compose.waitUntil(20_000) {
+                        controller.state.value.today.size == count &&
+                            controller.state.value.preview == null &&
+                            !controller.state.value.busy
+                    }
+                }
+                .onFailure {
+                    val state = controller.state.value
+                    throw AssertionError(
+                        "Confirmation did not show $count task(s) for today. " +
+                            "Today: ${state.today.map { it.title }}, preview: ${state.preview}, " +
+                            "busy: ${state.busy}, error: ${state.error}, notice: ${state.notice}\n" +
+                            compose.onRoot().printToString(),
+                        it,
+                    )
+                }
         }
         val jsonType = "application/json".toMediaType()
         fun setClock(now: String) {

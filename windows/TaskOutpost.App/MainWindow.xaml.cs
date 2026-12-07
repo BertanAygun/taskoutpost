@@ -117,11 +117,9 @@ public sealed partial class MainWindow : Window
     private void TaskTextChanged(object sender, TextChangedEventArgs args) => controller.ClearPreview();
     private async void PreviewClick(object sender, RoutedEventArgs args) => await controller.PreviewAsync(TaskTextBox.Text);
     private void CancelPreviewClick(object sender, RoutedEventArgs args) => controller.ClearPreview();
-    private async void ConfirmPreviewClick(object sender, RoutedEventArgs args)
-    {
-        await controller.ConfirmPreviewAsync();
-        if (controller.State.Error is null) TaskTextBox.Text = "";
-    }
+    // Clear before reloading so text typed while lists refresh is kept.
+    private async void ConfirmPreviewClick(object sender, RoutedEventArgs args) =>
+        await controller.ConfirmPreviewAsync(() => TaskTextBox.Text = "");
     private async void CompleteClick(object sender, RoutedEventArgs args)
     {
         if (sender is Button { Tag: Occurrence occurrence }) await controller.CompleteAsync(occurrence.Id);

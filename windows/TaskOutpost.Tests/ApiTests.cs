@@ -98,10 +98,13 @@ public sealed class ApiTests
         using var controller = new ClientController(new MemoryCredentials(), "https://tasks.example.test", uri => new OutpostApi(uri, handler));
         await controller.RestoreAsync();
         await controller.PreviewAsync("Water plants");
-        await controller.ConfirmPreviewAsync();
+        var created = 0;
+        await controller.ConfirmPreviewAsync(() => created++);
         Assert.Equal("Temporarily unavailable", controller.State.Error);
         Assert.NotNull(controller.State.Preview);
-        await controller.ConfirmPreviewAsync();
+        Assert.Equal(0, created);
+        await controller.ConfirmPreviewAsync(() => created++);
+        Assert.Equal(1, created);
         Assert.Null(controller.State.Preview);
         Assert.Equal("Added Water plants.", controller.State.Notice);
         await controller.PreviewAsync("Water plants");
