@@ -154,6 +154,14 @@ in environment variables are visible to anyone who can inspect the container, so
 prefer the config file or `_FILE` variants for the two secrets. Startup logs the
 names of the variables that were applied, never their values.
 
+Log verbosity is not part of the configuration file. Set the standard
+`RUST_LOG` variable instead; it defaults to `info`. For example,
+`RUST_LOG=debug` raises everything, while `RUST_LOG=info,taskoutpost=debug`
+raises only the application's own logs, and `RUST_LOG=warn` reduces output.
+Library debug and trace logs, such as SQL statements, are verbose and can expose
+more operational detail, so prefer the narrower form and revert after
+troubleshooting.
+
 Unknown file fields are rejected, including misspellings. Other `TASKOUTPOST_*`
 variables are not configuration and are ignored, so check variable names when a
 setting seems not to apply. Do not use loopback HTTP development mode for an
