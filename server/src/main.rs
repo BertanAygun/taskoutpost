@@ -6,30 +6,6 @@ use tracing_subscriber::{EnvFilter, filter::LevelFilter, fmt, prelude::*};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let requested = std::env::var("RUST_LOG").ok();
-    let (filter, invalid) = match requested.as_deref().map(EnvFilter::try_new) {
-        Some(Ok(filter)) => (filter, None),
-        Some(Err(error)) => (EnvFilter::new("info"), Some(error)),
-        None => (EnvFilter::new("info"), None),
-    };
-    let effective = filter.to_string();
-    let logs = LogBuffer::new();
-    tracing_subscriber::registry()
-        .with(filter)
-        .with(fmt::layer())
-        // Dependencies may log sensitive protocol details at trace level, so the
-        // remotely readable buffer stops at debug.
-        .with(
-            fmt::layer()
-                .with_ansi(false)
-                .with_writer(logs.writer())
-                .with_filter(LevelFilter::DEBUG),
-        )
-        .init();
-    if let Some(error) = invalid {
-        tracing::warn!(%error, "RUST_LOG is invalid; using the default filter");
-    }
-    tracing::info!(filter = %effective, "Logging configured");
     let mut args = std::env::args().skip(1);
     let (path, required) = match args.next().as_deref() {
         Some("--config") => (
@@ -61,6 +37,31 @@ async fn main() -> anyhow::Result<()> {
     if args.next().is_some() {
         bail!("Unexpected additional arguments");
     }
+    // After argument handling so --version and --help print only their output.
+    let requested = std::env::var("RUST_LOG").ok();
+    let (filter, invalid) = match requested.as_deref().map(EnvFilter::try_new) {
+        Some(Ok(filter)) => (filter, None),
+        Some(Err(error)) => (EnvFilter::new("info"), Some(error)),
+        None => (EnvFilter::new("info"), None),
+    };
+    let effective = filter.to_string();
+    let logs = LogBuffer::new();
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(fmt::layer())
+        // Dependencies may log sensitive protocol details at trace level, so the
+        // remotely readable buffer stops at debug.
+        .with(
+            fmt::layer()
+                .with_ansi(false)
+                .with_writer(logs.writer())
+                .with_filter(LevelFilter::DEBUG),
+        )
+        .init();
+    if let Some(error) = invalid {
+        tracing::warn!(%error, "RUST_LOG is invalid; using the default filter");
+    }
+    tracing::info!(filter = %effective, "Logging configured");
     if !required && !path.exists() {
         tracing::info!("No configuration file at the default path; using environment variables");
     }
