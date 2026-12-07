@@ -97,6 +97,10 @@ is planned, not a reason to expand unrelated changes. These invariants apply:
   panics, and custom cryptography in request-handling code.
 - Use SQL migrations for every schema change, enable SQLite foreign keys on
   each connection, keep write transactions short, and configure a busy timeout.
+- Data backward compatibility is required (ADR 15): each release must migrate
+  any earlier deployment's database automatically and without data loss. Never
+  edit released migrations, keep config field and variable names working, and
+  extend the multi-version upgrade test with every migration.
 - Define the API contract before adding client-specific behavior. Generate
   client types from OpenAPI rather than hand-copying server DTOs where practical.
 - Keep the web UI accessible, keyboard-usable, responsive, and usable on Android

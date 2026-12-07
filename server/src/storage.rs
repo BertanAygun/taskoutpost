@@ -1,7 +1,8 @@
-use std::time::Duration;
+use std::{borrow::Cow, time::Duration};
 
 use sqlx::{
     SqlitePool,
+    migrate::{Migration, Migrator},
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
 
@@ -23,8 +24,72 @@ pub async fn connect(config: &Config) -> anyhow::Result<SqlitePool> {
         .max_connections(5)
         .connect_with(options)
         .await?;
-    sqlx::migrate!().run(&pool).await?;
+    let migrator = migrator();
+    repair_line_ending_checksums(&pool, &migrator).await?;
+    migrator.run(&pool).await?;
     Ok(pool)
+}
+
+/// Embedded migrations with LF line endings, so recorded checksums do not depend
+/// on the checkout used to build the executable.
+pub fn migrator() -> Migrator {
+    let mut migrator = sqlx::migrate!();
+    migrator.migrations = migrator
+        .migrations
+        .iter()
+        .map(|migration| {
+            Migration::new(
+                migration.version,
+                migration.description.clone(),
+                migration.migration_type,
+                Cow::Owned(migration.sql.replace("\r\n", "\n")),
+                migration.no_tx,
+            )
+        })
+        .collect::<Vec<_>>()
+        .into();
+    migrator
+}
+
+/// Earlier executables recorded checksums of CRLF checkouts. Accept those records
+/// for unchanged migrations by rewriting them to the LF checksum.
+async fn repair_line_ending_checksums(
+    pool: &SqlitePool,
+    migrator: &Migrator,
+) -> anyhow::Result<()> {
+    let tracked: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations')",
+    )
+    .fetch_one(pool)
+    .await?;
+    if !tracked {
+        return Ok(());
+    }
+    for migration in migrator.iter() {
+        let crlf = Migration::new(
+            migration.version,
+            migration.description.clone(),
+            migration.migration_type,
+            Cow::Owned(migration.sql.replace('\n', "\r\n")),
+            migration.no_tx,
+        );
+        let repaired = sqlx::query(
+            "UPDATE _sqlx_migrations SET checksum = ? WHERE version = ? AND checksum = ?",
+        )
+        .bind(migration.checksum.as_ref())
+        .bind(migration.version)
+        .bind(crlf.checksum.as_ref())
+        .execute(pool)
+        .await?
+        .rows_affected();
+        if repaired > 0 {
+            tracing::info!(
+                version = migration.version,
+                "Normalized the recorded migration checksum to LF line endings"
+            );
+        }
+    }
+    Ok(())
 }
 
 pub async fn register_identity(

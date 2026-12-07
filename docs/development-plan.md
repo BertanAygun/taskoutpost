@@ -26,6 +26,9 @@ ADRs 5-9 narrow and clarify the initial delivery:
   executable, Docker/Compose files, and CI packaging for Linux and Windows.
   ADR 14 adds `TASKOUTPOST_*` environment variable overrides with `_FILE`
   secrets, optional default config files, and a published-image Compose sample.
+- ADR 15 requires data backward compatibility: any earlier database upgrades
+  directly, enforced by pinned migration checksums and multi-version upgrade
+  tests; checksums no longer depend on CRLF or LF checkouts.
 - Rust unit/API tests and Playwright journeys against a real signed-token
   protocol fixture. The CI Docker smoke test verifies two mounts, environment and
   `_FILE` overrides, and restart persistence; Docker is required to run it.

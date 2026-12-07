@@ -213,7 +213,9 @@ volume, restore config separately, and ensure the data is owned by UID/GID 10001
 Validate the restored installation before removing the backup. Session state is
 also restored, so an unexpired session may become usable again.
 
-Migrations apply automatically at startup. Back up before upgrading. An older
+Migrations apply automatically at startup. Every release upgrades a database
+from any earlier release directly, without data loss or manual steps (ADR 15);
+skipping versions is supported. Back up before upgrading anyway. An older
 binary may not understand a newer schema; rollback means restoring a compatible
 database backup along with the prior binary/image. Running multiple replicas or
 sharing a live SQLite database across network filesystems is unsupported.

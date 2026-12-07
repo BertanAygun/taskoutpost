@@ -19,3 +19,4 @@ Accepted records describe agreed designs, not implementation status. See the
 | [ADR 12](adr_12.md) | Accepted | Thinker → developer → reviewer custom agents with ADR-first handoffs, a shared code-patterns rulebook, and a bounded review loop. |
 | [ADR 13](adr_13.md) | Accepted | First recurrence slice: timezone, migration, parser/preview, both modes, Today/Overdue/Upcoming/History/Undated, fixed catch-up, all clients; edits/archive/cursors/worker/MCP deferred. |
 | [ADR 14](adr_14.md) | Accepted | Listed `TASKOUTPOST_*` environment variables (with `_FILE` secrets) override `config.json`; the default config file is optional. |
+| [ADR 15](adr_15.md) | Accepted | Every release migrates any earlier database directly without data loss; append-only pinned migrations, multi-version upgrade tests, stable config names. |

@@ -57,9 +57,15 @@ existing IDs.
   `UPDATE app_state SET bootstrapped = bootstrapped WHERE id = 1`. Enforce
   idempotency with uniqueness constraints, not only application checks.
 - **RS-7 Migrations:** make every schema change in a new file under
-  `server\migrations`. Never edit an applied migration. Preserve existing data
-  unless an ADR explicitly allows loss. Add constraints, such as `CHECK`,
+  `server\migrations`. Never edit, rename, or remove a migration that reached
+  `main`; pin each new migration's checksum in `RELEASED_MIGRATIONS`. Preserve
+  existing data unless an ADR explicitly allows loss, and extend
+  `upgrade_from_every_released_schema_preserves_data` with data that earlier
+  schemas can hold (ADR 15). Add constraints, such as `CHECK`,
   `UNIQUE`, and foreign keys, that encode domain invariants.
+- **RS-7a Configuration compatibility:** never remove or rename a config field
+  or `TASKOUTPOST_*` variable; keep accepting old names and give new settings
+  defaults or a clear startup error (ADR 15).
 - **RS-8 Enums:** represent fixed domain choices, such as role, status, and
   schedule kind, as Rust enums mapped to validated persisted strings. Do not
   pass free-form strings around.

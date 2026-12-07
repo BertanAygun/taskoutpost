@@ -1030,26 +1030,40 @@ async fn concurrent_completions_create_one_successor_and_cannot_revive_closed_wo
     assert_eq!(pending, 1);
 }
 
-#[tokio::test]
-async fn upgrade_preserves_v0_1_tasks_as_undated_occurrences() {
+/// A database migrated only through `last_version`, as an older release left it.
+async fn database_at_version(last_version: i64) -> (tempfile::TempDir, sqlx::SqlitePool) {
     let directory = tempfile::tempdir().expect("temporary database");
+    let options = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(directory.path().join("taskoutpost.db"))
+        .create_if_missing(true)
+        .foreign_keys(true);
+    let pool = sqlx::SqlitePool::connect_with(options)
+        .await
+        .expect("older database");
+    let mut migrator = storage::migrator();
+    migrator.migrations = migrator
+        .migrations
+        .iter()
+        .filter(|migration| migration.version <= last_version)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into();
+    migrator.run(&pool).await.expect("older schema");
+    (directory, pool)
+}
+
+// Data compatibility (ADR 15): every released schema upgrades to the current one.
+// Each new migration must extend this test with data written by older schemas.
+#[tokio::test]
+async fn upgrade_from_every_released_schema_preserves_data() {
+    for last_version in [1, 2] {
+        upgrade_preserves_v0_1_data(last_version).await;
+    }
+}
+
+async fn upgrade_preserves_v0_1_data(last_version: i64) {
+    let (directory, pool) = database_at_version(last_version).await;
     {
-        let options = sqlx::sqlite::SqliteConnectOptions::new()
-            .filename(directory.path().join("taskoutpost.db"))
-            .create_if_missing(true)
-            .foreign_keys(true);
-        let pool = sqlx::SqlitePool::connect_with(options)
-            .await
-            .expect("v0.1 database");
-        let mut migrator = sqlx::migrate!();
-        migrator.migrations = migrator
-            .migrations
-            .iter()
-            .filter(|migration| migration.version < 3)
-            .cloned()
-            .collect::<Vec<_>>()
-            .into();
-        migrator.run(&pool).await.expect("v0.1 schema");
         sqlx::query(
             "INSERT INTO users (id, issuer, subject, display_name, email, role, status, created_at) \
              VALUES ('u1', 'https://id.example.test/', 'legacy', 'Legacy', 'l@example.test', \
@@ -1066,9 +1080,22 @@ async fn upgrade_preserves_v0_1_tasks_as_undated_occurrences() {
         .execute(&pool)
         .await
         .expect("tasks");
+        sqlx::query(
+            "INSERT INTO sessions (token_hash, user_id, csrf_token, expires_at) \
+             VALUES ('legacy-session', 'u1', 'csrf', 4102444800)",
+        )
+        .execute(&pool)
+        .await
+        .expect("session");
         pool.close().await;
     }
     let app = TestApp::open(directory).await;
+    let kind: String =
+        sqlx::query_scalar("SELECT kind FROM sessions WHERE token_hash = 'legacy-session'")
+            .fetch_one(&app.state.pool)
+            .await
+            .expect("session survives");
+    assert_eq!(kind, "web");
     let user: crate::models::User = sqlx::query_as("SELECT * FROM users WHERE id = 'u1'")
         .fetch_one(&app.state.pool)
         .await
@@ -1110,6 +1137,88 @@ async fn upgrade_preserves_v0_1_tasks_as_undated_occurrences() {
         .await
         .expect("foreign keys");
     assert!(violations.is_empty());
+}
+
+#[tokio::test]
+async fn migrations_accept_checksums_recorded_from_crlf_checkouts() {
+    let (directory, pool) = database_at_version(i64::MAX).await;
+    let first = storage::migrator()
+        .iter()
+        .next()
+        .cloned()
+        .expect("first migration");
+    let crlf = sqlx::migrate::Migration::new(
+        first.version,
+        first.description.clone(),
+        first.migration_type,
+        std::borrow::Cow::Owned(first.sql.replace('\n', "\r\n")),
+        first.no_tx,
+    );
+    sqlx::query("UPDATE _sqlx_migrations SET checksum = ? WHERE version = ?")
+        .bind(crlf.checksum.as_ref())
+        .bind(first.version)
+        .execute(&pool)
+        .await
+        .expect("record CRLF checksum");
+    pool.close().await;
+    let app = TestApp::open(directory).await;
+    let recorded: Vec<u8> =
+        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations WHERE version = ?")
+            .bind(first.version)
+            .fetch_one(&app.state.pool)
+            .await
+            .expect("checksum");
+    assert_eq!(recorded, first.checksum.as_ref());
+}
+
+/// SHA-384 of each released migration with LF line endings. Released migrations
+/// must never change (ADR 15); add a pin when adding a migration.
+const RELEASED_MIGRATIONS: &[(i64, &str)] = &[
+    (
+        1,
+        "389c5493ffea39040fc01f514cdeeaf01a1c39c3ae605d0ff950e2bc6c26a8d663546ff14936d8e2f2cf63e8e663e6f0",
+    ),
+    (
+        2,
+        "fe7fd7a2284cfb4e6960fb7c4cc06bdd6e2b746d1200965adb7de7cd30ded00074c60d99cb18f4235a45fc81fb6fa916",
+    ),
+    (
+        3,
+        "fd70479c055496f5157b6cda02a9f12a7e87f5b1f768092cadaf7921520f5eabb0cafcbce0d430b248c8f973ed0c215d",
+    ),
+];
+
+#[test]
+fn released_migrations_are_never_edited() {
+    let migrator = storage::migrator();
+    let actual: Vec<(i64, String)> = migrator
+        .iter()
+        .map(|migration| {
+            let hex = migration
+                .checksum
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            (migration.version, hex)
+        })
+        .collect();
+    for (version, hex) in &actual {
+        match RELEASED_MIGRATIONS
+            .iter()
+            .find(|(pinned, _)| pinned == version)
+        {
+            Some((_, pinned)) => assert_eq!(
+                hex, pinned,
+                "migration {version} changed after release; add a new migration instead"
+            ),
+            None => panic!("migration {version} is not pinned in RELEASED_MIGRATIONS: {hex}"),
+        }
+    }
+    assert_eq!(
+        actual.len(),
+        RELEASED_MIGRATIONS.len(),
+        "a released migration was removed"
+    );
 }
 
 #[tokio::test]

@@ -25,7 +25,8 @@ ADR 12. You turn an agreed design into working, tested code.
   more (GEN-1).
 - For contract changes, update `api\openapi.yaml`, the server, regenerated web
   types, and every affected client in the same change set (API-1, API-3).
-- Write schema changes as new migrations that preserve data (RS-7).
+- Write schema changes as new migrations that preserve data, pin their
+  checksums, and extend the multi-version upgrade test (RS-7, ADR 15).
 - Update the README, development plan, and guides when behavior or status
   changes. Do not mark Proposed work as implemented until it is done and tested.
 

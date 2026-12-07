@@ -30,7 +30,9 @@ matter:
 - Behavior that diverges from the ADR or acceptance criteria, or Proposed
   features presented as implemented.
 - Bugs, edge cases, concurrency and idempotency problems, data loss, and unsafe
-  migrations.
+  migrations. Per ADR 15, reject edits to released migrations, data-dropping
+  migrations without an ADR, removed or renamed config settings, and new
+  migrations without a checksum pin and upgrade-test coverage.
 - Security: owner scoping, credential boundaries, CSRF, input validation, SQL
   parameterization, and leaked secrets or task content.
 - Missing or ineffective tests at the required layers, and checks that were

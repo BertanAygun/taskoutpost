@@ -134,7 +134,7 @@ add meaningless tests simply to touch a test file.
 | Web UI | Component tests for local UI behavior; Playwright for affected user journeys against the application and test backend. |
 | Android | Local JVM unit tests for non-UI logic; instrumented Jetpack Compose UI tests on an emulator or device for user journeys. Use Espresso for View-based screens and UI Automator for system UI when needed. |
 | Windows | xUnit tests for non-UI behavior and FlaUI/UIA3 tests against the published WinUI app through Windows UI Automation (ADR 9). Playwright does not test native WinUI controls. |
-| Deployment and migrations | Automated smoke/integration checks for startup, persistent data, upgrades, and backup/restore when those paths change. |
+| Deployment and migrations | Automated smoke/integration checks for startup, persistent data, upgrades, and backup/restore when those paths change. Every migration extends the upgrade test from all released schemas and pins its checksum (ADR 15). |
 
 Use the lowest suitable layer, not every layer for every change. UI-only behavior
 needs UI coverage; API tests alone cannot prove that a button or navigation flow
