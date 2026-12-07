@@ -6,11 +6,13 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.printToString
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import java.time.LocalDate
@@ -81,7 +83,15 @@ class NativeJourneyTest {
                 controller.state.value.preview != null && !controller.state.value.busy
             }
             assertEquals(today, controller.state.value.preview?.dueDate)
+            runCatching { compose.onNodeWithTag("tasks-list").performScrollToNode(hasText(label)) }
+                .onFailure {
+                    throw AssertionError(
+                        "Preview '$label' is not shown:\n" + compose.onRoot().printToString(),
+                        it,
+                    )
+                }
             compose.onNodeWithText(label).assertExists()
+            compose.onNodeWithTag("tasks-list").performScrollToNode(hasText("Confirm"))
         }
         fun confirm(count: Int) {
             compose.onNodeWithText("Confirm").performClick()

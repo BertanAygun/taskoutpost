@@ -1101,6 +1101,18 @@ async fn upgrade_preserves_v0_1_data(last_version: i64) {
         .await
         .expect("user");
     assert!(user.timezone.is_none());
+    // Every pooled connection must describe the upgraded schema, not a stale one.
+    let mut connections = Vec::new();
+    for _ in 0..5 {
+        let mut connection = app.state.pool.acquire().await.expect("connection");
+        let current: crate::models::User = sqlx::query_as("SELECT * FROM users WHERE id = 'u1'")
+            .fetch_one(&mut *connection)
+            .await
+            .expect("user on every connection");
+        assert_eq!(current.id, user.id);
+        connections.push(connection);
+    }
+    drop(connections);
     let auth = app.credentials(&user).await;
     let undated = app.view(&auth, "undated").await;
     assert_eq!(undated["items"].as_array().expect("items").len(), 1);

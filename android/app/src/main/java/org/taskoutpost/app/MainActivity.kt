@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -29,15 +31,18 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
@@ -175,6 +180,15 @@ fun OutpostContent(controller: AppController, openBrowser: (String) -> Unit) {
 
 @Composable
 private fun Tasks(state: ScreenState, controller: AppController) {
+    val focusManager = LocalFocusManager.current
+    val listState = rememberLazyListState()
+    val canPreview = !state.busy && state.entry.isNotBlank()
+    // Hide the keyboard so the preview card below the entry field is visible.
+    val showPreview = {
+        focusManager.clearFocus()
+        controller.preview()
+    }
+    LaunchedEffect(state.preview) { if (state.preview != null) listState.scrollToItem(0) }
     if (state.user?.timezone == null) {
         Text("Confirm your timezone", style = MaterialTheme.typography.titleLarge)
         Text("Today and due dates use your timezone. Check the suggestion from this device.")
@@ -188,18 +202,16 @@ private fun Tasks(state: ScreenState, controller: AppController) {
                 modifier = Modifier.weight(1f),
                 enabled = !state.busy,
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { if (canPreview) showPreview() }),
             )
-            Button(
-                enabled = !state.busy && state.entry.isNotBlank(),
-                onClick = { controller.preview() },
-            ) {
-                Text("Preview")
-            }
+            Button(enabled = canPreview, onClick = { showPreview() }) { Text("Preview") }
         }
         Text("Add a date or repeat: tomorrow, 2027-04-01, every 2 weeks, every! 3 days.")
         state.todayDate?.let { Text("Today is $it in ${state.user?.timezone}.") }
     }
     LazyColumn(
+        state = listState,
         modifier = Modifier.testTag("tasks-list"),
         contentPadding = PaddingValues(bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),

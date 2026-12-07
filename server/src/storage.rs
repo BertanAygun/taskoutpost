@@ -1,7 +1,7 @@
 use std::{borrow::Cow, time::Duration};
 
 use sqlx::{
-    SqlitePool,
+    ConnectOptions, Connection, SqliteConnection, SqlitePool,
     migrate::{Migration, Migrator},
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
 };
@@ -20,14 +20,17 @@ pub async fn connect(config: &Config) -> anyhow::Result<SqlitePool> {
         .foreign_keys(true)
         .journal_mode(SqliteJournalMode::Wal)
         .busy_timeout(Duration::from_secs(5));
-    let pool = SqlitePoolOptions::new()
+    // Migrate before opening the pool: a connection that read the old schema can
+    // describe later queries with stale column lists.
+    let mut connection = options.connect().await?;
+    let migrator = migrator();
+    repair_line_ending_checksums(&mut connection, &migrator).await?;
+    migrator.run(&mut connection).await?;
+    connection.close().await?;
+    Ok(SqlitePoolOptions::new()
         .max_connections(5)
         .connect_with(options)
-        .await?;
-    let migrator = migrator();
-    repair_line_ending_checksums(&pool, &migrator).await?;
-    migrator.run(&pool).await?;
-    Ok(pool)
+        .await?)
 }
 
 /// Embedded migrations with LF line endings, so recorded checksums do not depend
@@ -54,13 +57,13 @@ pub fn migrator() -> Migrator {
 /// Earlier executables recorded checksums of CRLF checkouts. Accept those records
 /// for unchanged migrations by rewriting them to the LF checksum.
 async fn repair_line_ending_checksums(
-    pool: &SqlitePool,
+    connection: &mut SqliteConnection,
     migrator: &Migrator,
 ) -> anyhow::Result<()> {
     let tracked: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations')",
     )
-    .fetch_one(pool)
+    .fetch_one(&mut *connection)
     .await?;
     if !tracked {
         return Ok(());
@@ -79,7 +82,7 @@ async fn repair_line_ending_checksums(
         .bind(migration.checksum.as_ref())
         .bind(migration.version)
         .bind(crlf.checksum.as_ref())
-        .execute(pool)
+        .execute(&mut *connection)
         .await?
         .rows_affected();
         if repaired > 0 {
