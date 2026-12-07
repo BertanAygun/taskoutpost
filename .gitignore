@@ -28,3 +28,4 @@
 
 # Local secrets for deploy/compose.example.yaml
 /deploy/secrets/
+/taskoutpost.env

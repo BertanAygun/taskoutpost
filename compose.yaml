@@ -3,10 +3,22 @@ services:
     build: .
     image: taskoutpost:local
     restart: unless-stopped
+    # Optional: settings from TASKOUTPOST_* variables (see taskoutpost.example.env).
+    # They override config/config.json.
+    env_file:
+      - path: ./taskoutpost.env
+        required: false
     ports:
       - "127.0.0.1:8080:3000"
     volumes:
-      - ./config:/config:ro
+      # Optional: config/config.json. Without it, all settings come from
+      # environment variables; a missing ./config folder is created empty.
+      - type: bind
+        source: ./config
+        target: /config
+        read_only: true
+        bind:
+          create_host_path: true
       - taskoutpost-data:/data
     security_opt:
       - no-new-privileges:true

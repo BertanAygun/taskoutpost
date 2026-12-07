@@ -37,8 +37,12 @@ or wait for session expiry (seven days by default).
 
 ## Docker
 
-From the source repository, copy `config\config.example.json` to
-`config\config.json` and edit it. Replace both OIDC values and the bootstrap
+From the source repository, configure the app with a config file, an
+environment file, or both; environment variables override the file. For an
+environment file, copy `taskoutpost.example.env` to `taskoutpost.env` (ignored
+by Git) and replace its values. For a config file, copy
+`config\config.example.json` to `config\config.json` and edit it. Either way,
+replace both OIDC values and the bootstrap
 secret, set your HTTPS public URL, and retain `/data` as the database directory.
 For example, generate a random bootstrap secret in PowerShell:
 
@@ -46,19 +50,20 @@ For example, generate a random bootstrap secret in PowerShell:
 [Convert]::ToHexString([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
 ```
 
-Keep the real config out of Git and restrict its host permissions. The app
-process (UID/GID `10001:10001`) needs read access to it. Do not mount real
+Keep the real config and environment files out of Git and restrict their host
+permissions. The app process (UID/GID `10001:10001`) needs read access to
+`config.json`; Compose reads `taskoutpost.env` itself. Do not mount real
 configuration into CI or a public test environment.
 
 ```powershell
 docker compose up --build -d
 ```
 
-The Compose service has exactly two persistent mount points:
+The Compose service has two mount points:
 
 | Container path | Mapping | Purpose |
 | --- | --- | --- |
-| `/config` | `.\config`, read-only | Contains `config.json`, including OIDC secrets. |
+| `/config` | `.\config`, read-only, optional | Contains `config.json`, including OIDC secrets. Created empty if missing; without `config.json`, settings come from environment variables. |
 | `/data` | `taskoutpost-data` named volume | SQLite database, migrations, session records, and WAL files. |
 
 Compose exposes the service on `127.0.0.1:8080`. Put an HTTPS reverse proxy in
@@ -94,9 +99,9 @@ docker compose up -d
 ```
 
 Compose mounts secret files with their host ownership and permissions, so the
-`chown` lets the app user (UID 10001) read them. To use a `config.json` instead, mount it at `/config`
-read-only as in the repository's `compose.yaml`; environment variables still
-override it.
+`chown` lets the app user (UID 10001) read them. To use a `config.json` as well,
+mount its folder at `/config` read-only as in the repository's `compose.yaml`;
+environment variables still override it.
 
 ## Standalone executable
 

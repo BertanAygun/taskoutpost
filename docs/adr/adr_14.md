@@ -46,7 +46,9 @@ missing, the server starts from environment variables alone. A path given with
   because image environment would silently override values in a mounted file.
 - `deploy/compose.example.yaml` runs the published image with environment
   variables and Compose secrets and no `/config` mount; the repository's
-  `compose.yaml` keeps the file-based setup.
+  `compose.yaml` makes the `/config` mount optional (creating a missing folder)
+  and reads an optional, Git-ignored `taskoutpost.env` described by
+  `taskoutpost.example.env`.
 - Alternatives: generic double-underscore mapping of any nested key (harder to
   document and validate), treating empty values as unset (hides missing Compose
   interpolation), or file-only configuration (ADR 6's original choice).
