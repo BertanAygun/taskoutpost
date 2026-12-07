@@ -94,10 +94,10 @@ class NativeJourneyTest {
                     )
                 }
             compose.onNodeWithText(label).assertExists()
-            compose.onNodeWithTag("tasks-list").performScrollToNode(hasText("Confirm"))
         }
         fun confirm(count: Int) {
-            compose.onNodeWithText("Confirm").performClick()
+            // The preview card can be taller than the list viewport on small screens.
+            compose.onNodeWithText("Confirm").performScrollTo().performClick()
             runCatching {
                     compose.waitUntil(20_000) {
                         controller.state.value.today.size == count &&
