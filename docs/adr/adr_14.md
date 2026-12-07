@@ -44,8 +44,8 @@ missing, the server starts from environment variables alone. A path given with
 - The Docker image no longer sets `TASKOUTPOST_CONFIG`, so the default file stays
   optional in containers. `bind` and `database_directory` have no image defaults,
   because image environment would silently override values in a mounted file.
-- `deploy/compose.example.yaml` runs the published image with environment
-  variables and Compose secrets and no `/config` mount; the repository's
+- `deploy/compose.example.yaml` runs the published image with settings from
+  `deploy/stack.env` (Portainer's stack env file name) and Compose secrets and no `/config` mount; the repository's
   `compose.yaml` makes the `/config` mount optional (creating a missing folder)
   and reads an optional, Git-ignored `taskoutpost.env` described by
   `taskoutpost.example.env`.

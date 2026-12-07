@@ -85,13 +85,15 @@ release. To use a published image instead of a source build, set the Compose
 ### Sample Compose file for the published image
 
 [`deploy/compose.example.yaml`](../deploy/compose.example.yaml) runs the published
-image without a source checkout. It sets configuration through environment
-variables and reads both secrets from Compose secret files, so no `/config` mount
-is needed:
+image without a source checkout. It reads settings from
+[`deploy/stack.env`](../deploy/stack.env), the env file name Portainer uses for
+stack variables, and both secrets from Compose secret files, so no `/config`
+mount is needed:
 
 ```sh
 mkdir -p taskoutpost/secrets && cd taskoutpost
-# Save deploy/compose.example.yaml here as compose.yaml and edit its values.
+# Save deploy/compose.example.yaml here as compose.yaml and deploy/stack.env
+# as stack.env, then edit the values in stack.env.
 openssl rand -hex 32 > secrets/bootstrap_secret
 printf '%s' 'your-oidc-client-secret' > secrets/oidc_client_secret
 sudo chown 10001:10001 secrets/* && sudo chmod 400 secrets/*

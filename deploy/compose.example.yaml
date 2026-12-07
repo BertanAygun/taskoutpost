@@ -1,8 +1,9 @@
 # Sample Docker Compose deployment using the published image; no source checkout
 # is needed. Full instructions: docs/deployment.md ("Sample Compose file").
 #
-# 1. Save this file as compose.yaml in an empty folder.
-# 2. Replace the example values below with your own.
+# 1. Save this file as compose.yaml in an empty folder, next to a copy of
+#    stack.env (the env file name Portainer stacks use).
+# 2. Replace the example values in stack.env with your own.
 # 3. Create secrets/bootstrap_secret (at least 32 random bytes) and
 #    secrets/oidc_client_secret next to this file. On Linux, make them readable by
 #    UID 10001: sudo chown 10001:10001 secrets/* && sudo chmod 400 secrets/*
@@ -16,16 +17,12 @@ services:
     # the latest successful build of the main branch.
     image: ghcr.io/bertanaygun/taskoutpost:main
     restart: unless-stopped
+    # Non-secret settings; see stack.env.
+    env_file: stack.env
     environment:
-      TASKOUTPOST_BIND: 0.0.0.0:3000
-      # The external HTTPS origin users open; register <public_url>/auth/callback
-      # as the redirect URI with your OpenID Connect provider.
-      TASKOUTPOST_PUBLIC_URL: https://tasks.example.com
-      TASKOUTPOST_DATABASE_DIRECTORY: /data
-      TASKOUTPOST_OIDC_ISSUER: https://id.example.com
-      TASKOUTPOST_OIDC_CLIENT_ID: replace-with-client-id
-      TASKOUTPOST_OIDC_DISPLAY_NAME: Pocket ID
       # Secrets are read from files so they do not appear in `docker inspect`.
+      # To set them in stack.env instead, remove these two lines and the
+      # secrets sections below.
       TASKOUTPOST_OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
       TASKOUTPOST_BOOTSTRAP_SECRET_FILE: /run/secrets/bootstrap_secret
     secrets:
