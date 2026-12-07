@@ -12,6 +12,7 @@ public sealed partial class MainWindow : Window
     private string? renderedError;
     private string? renderedNotice;
     private string? renderedTimezone;
+    private string? previewedText;
     private bool timezoneRendered;
     private readonly string proposedTimezone = DeviceTimezone.Propose(TimeZoneInfo.Local) ?? "";
     private string selected = "tasks";
@@ -114,8 +115,16 @@ public sealed partial class MainWindow : Window
     private async void SignOutClick(object sender, RoutedEventArgs args) => await controller.LogoutAsync();
     private async void ConfirmTimezoneClick(object sender, RoutedEventArgs args) => await controller.ConfirmTimezoneAsync(TimezoneBox.Text);
     private async void SaveTimezoneClick(object sender, RoutedEventArgs args) => await controller.ConfirmTimezoneAsync(ProfileTimezoneBox.Text);
-    private void TaskTextChanged(object sender, TextChangedEventArgs args) => controller.ClearPreview();
-    private async void PreviewClick(object sender, RoutedEventArgs args) => await controller.PreviewAsync(TaskTextBox.Text);
+    // TextChanged is raised asynchronously and can arrive after the preview; only edits invalidate it.
+    private void TaskTextChanged(object sender, TextChangedEventArgs args)
+    {
+        if (TaskTextBox.Text != previewedText) controller.ClearPreview();
+    }
+    private async void PreviewClick(object sender, RoutedEventArgs args)
+    {
+        previewedText = TaskTextBox.Text;
+        await controller.PreviewAsync(previewedText);
+    }
     private void CancelPreviewClick(object sender, RoutedEventArgs args) => controller.ClearPreview();
     // Clear before reloading so text typed while lists refresh is kept.
     private async void ConfirmPreviewClick(object sender, RoutedEventArgs args) =>
