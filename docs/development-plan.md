@@ -29,6 +29,9 @@ ADRs 5-9 narrow and clarify the initial delivery:
 - ADR 15 requires data backward compatibility: any earlier database upgrades
   directly, enforced by pinned migration checksums and multi-version upgrade
   tests; checksums no longer depend on CRLF or LF checkouts.
+- ADR 16 adds startup, Origin-rejection, and debug request diagnostics and an
+  in-memory log buffer that operators read at `GET /log` with the bootstrap
+  secret as a Bearer token.
 - Rust unit/API tests and Playwright journeys against a real signed-token
   protocol fixture. The CI Docker smoke test verifies two mounts, environment and
   `_FILE` overrides, and restart persistence; Docker is required to run it.

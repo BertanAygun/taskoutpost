@@ -126,6 +126,11 @@ issue:
 Write and review code according to `docs/code-patterns.md`, and cite its rule
 IDs in review findings. Do not skip the review step for behavior changes.
 
+To diagnose a running deployment, use the `runtime-log-analysis` skill
+(`.github/skills/runtime-log-analysis/SKILL.md`). It reads `GET /log` with the
+bootstrap secret (ADR 16). New log events must never include secrets, tokens,
+cookies, query strings, or task content.
+
 ## Validation and documentation
 
 Use the exact commands in `docs/development-environment.md` and the smallest

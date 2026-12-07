@@ -60,9 +60,15 @@ pub(crate) fn set_cookie(state: &AppState, purpose: &str, value: &str, max_age: 
 }
 
 pub fn check_origin(state: &AppState, headers: &HeaderMap) -> AppResult<()> {
-    if headers.get(header::ORIGIN).and_then(|h| h.to_str().ok())
-        != Some(state.config.origin().as_str())
-    {
+    let received = headers.get(header::ORIGIN).and_then(|h| h.to_str().ok());
+    let expected = state.config.origin();
+    if received != Some(expected.as_str()) {
+        // Origins are not secret; this usually means public_url or the proxy is misconfigured.
+        tracing::warn!(
+            expected = %expected,
+            received = ?received.map(|origin| origin.chars().take(200).collect::<String>()),
+            "Request rejected: Origin does not match public_url"
+        );
         return Err(forbidden());
     }
     Ok(())
@@ -131,6 +137,7 @@ pub async fn mutation(state: &AppState, headers: &HeaderMap) -> AppResult<Sessio
         .and_then(|header| header.to_str().ok())
         .ok_or_else(forbidden)?;
     if hash(supplied) != hash(&session.csrf_token) {
+        tracing::debug!("Request rejected: CSRF token does not match the session");
         return Err(forbidden());
     }
     Ok(session)
@@ -167,6 +174,7 @@ pub async fn login(
         && hash(request.bootstrap_secret.as_deref().unwrap_or_default())
             != hash(&state.config.bootstrap_secret)
     {
+        tracing::warn!("Sign-in rejected: bootstrap secret missing or incorrect");
         return Err(AppError::new(
             StatusCode::FORBIDDEN,
             "bootstrap_secret_required",

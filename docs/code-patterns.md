@@ -24,7 +24,8 @@ existing IDs.
   configuration such as `config\config.json` or `config\openid.local.json`.
   Never log or expose in errors, test artifacts, or fixtures tokens, client
   secrets, API keys, cookies, authorization codes, PKCE verifiers, or task
-  content.
+  content. Never log request query strings. Log events are readable remotely
+  through `GET /log` (ADR 16), so treat every event as operator-visible.
 - **GEN-5 Formatting:** use the repository formatters (`cargo fmt`, Prettier,
   Spotless, `dotnet format`) rather than hand-formatting. Files use LF line
   endings, which `.gitattributes` normalizes.

@@ -3,6 +3,7 @@ mod clock;
 pub mod config;
 mod error;
 mod http;
+pub mod logs;
 mod models;
 mod native;
 mod occurrences;
@@ -30,10 +31,13 @@ struct AppState {
     pool: SqlitePool,
     oidc: Arc<oidc::Oidc>,
     clock: Arc<dyn clock::Clock>,
+    logs: Arc<logs::LogBuffer>,
 }
 
-pub async fn application(config: Config) -> anyhow::Result<Router> {
+pub async fn application(config: Config, logs: Arc<logs::LogBuffer>) -> anyhow::Result<Router> {
     config.validate()?;
+    // Origin checks compare against this value, so show it for proxy troubleshooting.
+    tracing::info!(public_origin = %config.origin(), "Public URL configured");
     let pool = storage::connect(&config).await?;
     let oidc = oidc::Oidc::discover(&config).await?;
     #[cfg(feature = "test-clock")]
@@ -47,6 +51,7 @@ pub async fn application(config: Config) -> anyhow::Result<Router> {
         pool,
         oidc: Arc::new(oidc),
         clock,
+        logs,
     });
     #[cfg(feature = "test-clock")]
     let app = {
@@ -76,6 +81,7 @@ fn test_clock_router(manual: Arc<clock::ManualClock>) -> Router {
 fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(http::health))
+        .route("/log", get(logs::read))
         .route("/auth/login", post(auth::login))
         .route("/auth/callback", get(auth::callback))
         .route("/auth/logout", post(auth::logout))
@@ -99,6 +105,7 @@ fn router(state: AppState) -> Router {
             post(task_api::complete),
         )
         .fallback(assets)
+        .layer(axum::middleware::from_fn(log_request))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(SetResponseHeaderLayer::overriding(
             header::CACHE_CONTROL,
@@ -121,6 +128,32 @@ fn router(state: AppState) -> Router {
             ),
         ))
         .with_state(state)
+}
+
+/// Logs method, route, and status at debug level. Query strings and path parameters
+/// are omitted: OIDC callbacks carry codes in the query and native sign-in IDs in the path.
+async fn log_request(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let method = request.method().clone();
+    let path = match request.extensions().get::<axum::extract::MatchedPath>() {
+        Some(matched) => matched.as_str().to_owned(),
+        // Unmatched requests only reach static assets or 404 responses.
+        None => request.uri().path().chars().take(200).collect(),
+    };
+    let started = std::time::Instant::now();
+    let response = next.run(request).await;
+    let status = response.status().as_u16();
+    let elapsed_ms = started.elapsed().as_millis();
+    if path == "/health" || path == "/log" {
+        tracing::trace!(%method, %path, status, elapsed_ms, "Request");
+    } else if response.status().is_server_error() {
+        tracing::warn!(%method, %path, status, elapsed_ms, "Request");
+    } else {
+        tracing::debug!(%method, %path, status, elapsed_ms, "Request");
+    }
+    response
 }
 
 async fn assets(uri: axum::http::Uri) -> axum::response::Response {

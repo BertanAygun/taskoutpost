@@ -98,6 +98,7 @@ impl TestApp {
                 pool,
                 oidc: Arc::new(oidc),
                 clock: clock.clone(),
+                logs: crate::logs::LogBuffer::new(),
             },
             clock,
             _directory: directory,
@@ -1720,4 +1721,162 @@ async fn environment_overrides_config_file_and_can_replace_it() {
         crate::config::environment_overrides(variables(complete[..2].to_vec())),
         ["TASKOUTPOST_BIND", "TASKOUTPOST_PUBLIC_URL"]
     );
+}
+
+async fn text(response: Response) -> String {
+    String::from_utf8(
+        response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes()
+            .to_vec(),
+    )
+    .expect("utf-8 body")
+}
+
+async fn next_frame(body: &mut Body) -> Option<Result<axum::body::Bytes, axum::Error>> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), body.frame())
+        .await
+        .expect("frame in time")
+        .map(|frame| frame.map(|frame| frame.into_data().expect("data frame")))
+}
+
+async fn get_log(app: &TestApp, path: &str, secret: Option<&str>) -> Response {
+    let mut builder = Request::builder().uri(path);
+    if let Some(secret) = secret {
+        builder = builder.header("authorization", format!("Bearer {secret}"));
+    }
+    app.raw(builder.body(Body::empty()).expect("log request"))
+        .await
+}
+
+#[tokio::test]
+async fn log_endpoint_requires_the_bootstrap_secret_and_supports_cursors() {
+    let app = TestApp::new().await;
+    let secret = app.state.config.bootstrap_secret.clone();
+    app.state.logs.push("first line\nsecond line\n");
+    for supplied in [None, Some("wrong-secret"), Some("")] {
+        let response = get_log(&app, "/log", supplied).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers()["www-authenticate"], "Bearer");
+        assert!(!text(response).await.contains("first line"));
+    }
+    let response = get_log(&app, "/log", Some(&secret)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()["content-type"],
+        "text/plain; charset=utf-8"
+    );
+    let cursor = response.headers()["x-log-cursor"]
+        .to_str()
+        .expect("cursor")
+        .to_owned();
+    assert_eq!(text(response).await, "first line\nsecond line\n");
+    app.state.logs.push("third line\n");
+    let response = get_log(&app, &format!("/log?since={cursor}"), Some(&secret)).await;
+    assert_eq!(response.headers()["x-log-cursor"], "3");
+    assert_eq!(text(response).await, "third line\n");
+    // A cursor from before a restart replays the whole buffer.
+    let response = get_log(&app, "/log?since=999", Some(&secret)).await;
+    assert_eq!(
+        text(response).await,
+        "first line\nsecond line\nthird line\n"
+    );
+    assert_eq!(
+        get_log(&app, "/log?unknown=1", Some(&secret))
+            .await
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+}
+
+#[tokio::test]
+async fn log_follow_streams_new_lines_until_the_buffer_closes() {
+    let app = TestApp::new().await;
+    let secret = app.state.config.bootstrap_secret.clone();
+    app.state.logs.push("before\n");
+    let response = get_log(&app, "/log?follow=true", Some(&secret)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["x-accel-buffering"], "no");
+    let mut body = response.into_body();
+    let first = next_frame(&mut body)
+        .await
+        .expect("first frame")
+        .expect("frame");
+    assert_eq!(first, "before\n");
+    app.state.logs.push("after\n");
+    let second = next_frame(&mut body)
+        .await
+        .expect("second frame")
+        .expect("frame");
+    assert_eq!(second, "after\n");
+    app.state.logs.close();
+    assert!(next_frame(&mut body).await.is_none());
+}
+
+#[tokio::test]
+async fn rejections_and_requests_are_logged_without_secrets_or_queries() {
+    use tracing_subscriber::{fmt, prelude::*};
+
+    let app = TestApp::new().await;
+    let logs = crate::logs::LogBuffer::new();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::registry().with(
+            fmt::layer()
+                .with_ansi(false)
+                .with_writer(logs.writer())
+                .with_filter(tracing_subscriber::filter::LevelFilter::DEBUG),
+        ),
+    );
+    let response = app
+        .raw(
+            Request::builder()
+                .method("POST")
+                .uri("/auth/login")
+                .header("origin", "https://proxy.example.test")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"bootstrap_secret":"guess-guess"}"#))
+                .expect("login request"),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    app.request(
+        "POST",
+        "/auth/login",
+        None,
+        json!({"bootstrap_secret":"guess-guess"}),
+    )
+    .await;
+    app.request(
+        "GET",
+        "/auth/callback?state=s&code=authorization-code-value",
+        None,
+        Value::Null,
+    )
+    .await;
+    app.request(
+        "GET",
+        "/auth/native/native-request-id-value",
+        None,
+        Value::Null,
+    )
+    .await;
+    let text = logs.since(0).lines.join("\n");
+    assert!(text.contains("path=/auth/native/{id}"), "{text}");
+    assert!(!text.contains("native-request-id-value"), "{text}");
+    assert!(text.contains("Origin does not match public_url"), "{text}");
+    assert!(
+        text.contains("expected=https://tasks.example.test"),
+        "{text}"
+    );
+    assert!(text.contains("https://proxy.example.test"), "{text}");
+    assert!(
+        text.contains("bootstrap secret missing or incorrect"),
+        "{text}"
+    );
+    assert!(text.contains("path=/auth/callback"), "{text}");
+    assert!(!text.contains("authorization-code-value"), "{text}");
+    assert!(!text.contains("guess-guess"), "{text}");
 }

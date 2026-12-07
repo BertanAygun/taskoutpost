@@ -154,19 +154,57 @@ in environment variables are visible to anyone who can inspect the container, so
 prefer the config file or `_FILE` variants for the two secrets. Startup logs the
 names of the variables that were applied, never their values.
 
+Unknown file fields are rejected, including misspellings. Other `TASKOUTPOST_*`
+variables are not configuration and are ignored, so check variable names when a
+setting seems not to apply. Do not use loopback HTTP development mode for an
+internet-facing deployment. Production uses HTTPS and Secure, HttpOnly,
+SameSite=Lax session cookies.
+
 Log verbosity is not part of the configuration file. Set the standard
 `RUST_LOG` variable instead; it defaults to `info`. For example,
 `RUST_LOG=debug` raises everything, while `RUST_LOG=info,taskoutpost=debug`
 raises only the application's own logs, and `RUST_LOG=warn` reduces output.
 Library debug and trace logs, such as SQL statements, are verbose and can expose
 more operational detail, so prefer the narrower form and revert after
-troubleshooting.
+troubleshooting. Startup logs `Logging configured filter=...` with the filter in
+effect; if that line still shows `info`, the variable did not reach the
+container (recreate it after editing the env file) or was invalid, which also
+logs a warning. At debug level each request is logged with its method, route
+(such as `/auth/native/{id}`), status, and duration, never its query string or
+path parameter values.
 
-Unknown file fields are rejected, including misspellings. Other `TASKOUTPOST_*`
-variables are not configuration and are ignored, so check variable names when a
-setting seems not to apply. Do not use loopback HTTP development mode for an
-internet-facing deployment. Production uses HTTPS and Secure, HttpOnly,
-SameSite=Lax session cookies.
+Startup also logs `Public URL configured public_origin=...`. Browser sign-in and
+every change are rejected with "This action is not permitted" when the
+browser's `Origin` differs from this value, and the server logs
+`Request rejected: Origin does not match public_url` with the expected and
+received origins. Set `public_url` to exactly the scheme and host users open,
+including a non-default port, and make sure the reverse proxy forwards the
+`Origin` header unchanged.
+
+### Reading logs remotely
+
+The server keeps its most recent log lines (up to 10,000 lines or 4 MiB, at most
+debug level) in memory and serves them to the operator at `GET /log`. Send the
+bootstrap secret as a Bearer token; the endpoint returns `401` otherwise and
+does not use sign-in sessions:
+
+```sh
+# Recent lines as plain text
+curl -fsS -H "Authorization: Bearer $(cat secrets/bootstrap_secret)" \
+  https://tasks.example.com/log
+# Only lines after the X-Log-Cursor value of a previous response
+curl -fsS -D - -H "Authorization: Bearer $(cat secrets/bootstrap_secret)" \
+  "https://tasks.example.com/log?since=42"
+# Stream new lines until interrupted
+curl -fsSN -H "Authorization: Bearer $(cat secrets/bootstrap_secret)" \
+  "https://tasks.example.com/log?follow=true"
+```
+
+The buffer is cleared on restart, so use `docker logs` for earlier output.
+Reverse proxies may close an idle `follow` stream; poll with `since` instead
+when that happens. Anyone with the bootstrap secret can read these logs, so keep
+it private and rotate it by changing the secret and restarting. See
+[ADR 16](adr/adr_16.md).
 
 ## First admin and user management
 

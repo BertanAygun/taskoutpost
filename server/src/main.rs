@@ -1,14 +1,35 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, bail};
-use taskoutpost::config::Config;
-use tracing_subscriber::EnvFilter;
+use taskoutpost::{config::Config, logs::LogBuffer};
+use tracing_subscriber::{EnvFilter, filter::LevelFilter, fmt, prelude::*};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+    let requested = std::env::var("RUST_LOG").ok();
+    let (filter, invalid) = match requested.as_deref().map(EnvFilter::try_new) {
+        Some(Ok(filter)) => (filter, None),
+        Some(Err(error)) => (EnvFilter::new("info"), Some(error)),
+        None => (EnvFilter::new("info"), None),
+    };
+    let effective = filter.to_string();
+    let logs = LogBuffer::new();
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(fmt::layer())
+        // Dependencies may log sensitive protocol details at trace level, so the
+        // remotely readable buffer stops at debug.
+        .with(
+            fmt::layer()
+                .with_ansi(false)
+                .with_writer(logs.writer())
+                .with_filter(LevelFilter::DEBUG),
+        )
         .init();
+    if let Some(error) = invalid {
+        tracing::warn!(%error, "RUST_LOG is invalid; using the default filter");
+    }
+    tracing::info!(filter = %effective, "Logging configured");
     let mut args = std::env::args().skip(1);
     let (path, required) = match args.next().as_deref() {
         Some("--config") => (
@@ -49,11 +70,14 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!(variables = ?overrides, "Configuration overridden by environment");
     }
     let bind = config.bind;
-    let app = taskoutpost::application(config).await?;
+    let app = taskoutpost::application(config, logs.clone()).await?;
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(address = %listener.local_addr()?, "Task Outpost ready");
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown())
+        .with_graceful_shutdown(async move {
+            shutdown().await;
+            logs.close();
+        })
         .await?;
     Ok(())
 }

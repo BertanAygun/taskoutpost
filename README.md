@@ -21,6 +21,8 @@ sign-in, user management, and private tasks with due dates and recurrence.
   completion-relative `every!` schedules that wait for completion.
 - Private per-user task history; each due date is its own occurrence.
 - JSON configuration and separate config/database Docker mounts.
+- Startup and rejection diagnostics, plus operator log access at `/log` using
+  the bootstrap secret ([ADR 16](docs/adr/adr_16.md)).
 - Native browser approval with protected, separately revocable app credentials.
 - Rust, Playwright, Compose, and Windows UI Automation tests and CI builds.
 - Linux Docker/server archives, a debug Android APK, and a self-contained WinUI ZIP.
