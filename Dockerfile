@@ -22,7 +22,6 @@ RUN apt-get update \
     && install -d -o taskoutpost -g taskoutpost /data /config
 COPY --from=server /source/server/target/release/taskoutpost /usr/local/bin/taskoutpost
 USER 10001:10001
-ENV TASKOUTPOST_CONFIG=/config/config.json
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD curl --fail --silent http://127.0.0.1:3000/health || exit 1

@@ -1,7 +1,12 @@
-use std::{net::SocketAddr, path::PathBuf};
+use std::{
+    ffi::OsString,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use url::Url;
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -37,12 +42,181 @@ fn default_provider_name() -> String {
     "OpenID Connect".into()
 }
 
+#[derive(Clone, Copy)]
+enum Kind {
+    Text,
+    Address,
+    Url,
+    Hours,
+    Flag,
+}
+
+/// Environment variables that override `config.json`, as (name, JSON path, kind, file variant).
+const ENVIRONMENT: &[(&str, &[&str], Kind, bool)] = &[
+    ("TASKOUTPOST_BIND", &["bind"], Kind::Address, false),
+    ("TASKOUTPOST_PUBLIC_URL", &["public_url"], Kind::Url, false),
+    (
+        "TASKOUTPOST_DATABASE_DIRECTORY",
+        &["database_directory"],
+        Kind::Text,
+        false,
+    ),
+    (
+        "TASKOUTPOST_BOOTSTRAP_SECRET",
+        &["bootstrap_secret"],
+        Kind::Text,
+        true,
+    ),
+    (
+        "TASKOUTPOST_SESSION_HOURS",
+        &["session_hours"],
+        Kind::Hours,
+        false,
+    ),
+    (
+        "TASKOUTPOST_ALLOW_INSECURE_LOOPBACK",
+        &["allow_insecure_loopback"],
+        Kind::Flag,
+        false,
+    ),
+    (
+        "TASKOUTPOST_OIDC_ISSUER",
+        &["oidc", "issuer"],
+        Kind::Text,
+        false,
+    ),
+    (
+        "TASKOUTPOST_OIDC_CLIENT_ID",
+        &["oidc", "client_id"],
+        Kind::Text,
+        false,
+    ),
+    (
+        "TASKOUTPOST_OIDC_CLIENT_SECRET",
+        &["oidc", "client_secret"],
+        Kind::Text,
+        true,
+    ),
+    (
+        "TASKOUTPOST_OIDC_DISPLAY_NAME",
+        &["oidc", "display_name"],
+        Kind::Text,
+        false,
+    ),
+];
+
+/// Names of the configuration environment variables that would apply, for logging.
+pub fn environment_overrides(env: impl Fn(&str) -> Option<OsString>) -> Vec<String> {
+    ENVIRONMENT
+        .iter()
+        .flat_map(|(name, _, _, file)| {
+            let mut names = vec![(*name).to_owned()];
+            if *file {
+                names.push(format!("{name}_FILE"));
+            }
+            names
+        })
+        .filter(|name| env(name).is_some())
+        .collect()
+}
+
+fn apply_environment(
+    config: &mut Value,
+    env: &impl Fn(&str) -> Option<OsString>,
+) -> anyhow::Result<()> {
+    for (name, path, kind, file) in ENVIRONMENT {
+        let file_name = format!("{name}_FILE");
+        let text = match (env(name), file.then(|| env(&file_name)).flatten()) {
+            (Some(_), Some(_)) => bail!("Set only one of {name} and {file_name}"),
+            (Some(value), None) => value
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("{name} must be valid UTF-8"))?,
+            (None, Some(location)) => {
+                let contents = std::fs::read_to_string(&location)
+                    .with_context(|| format!("Cannot read the file named by {file_name}"))?;
+                // Secret files commonly end with a newline that is not part of the secret.
+                contents.trim_end_matches(['\r', '\n']).to_owned()
+            }
+            (None, None) => continue,
+        };
+        if text.trim().is_empty() {
+            bail!("{name} is set but empty");
+        }
+        let value = match kind {
+            Kind::Text => Value::String(text),
+            Kind::Address => {
+                text.parse::<SocketAddr>()
+                    .map_err(|_| anyhow::anyhow!("{name} must be an IP address and port"))?;
+                Value::String(text)
+            }
+            Kind::Url => {
+                Url::parse(&text).map_err(|_| anyhow::anyhow!("{name} must be a URL"))?;
+                Value::String(text)
+            }
+            Kind::Hours => Value::from(
+                text.parse::<u32>()
+                    .map_err(|_| anyhow::anyhow!("{name} must be a whole number of hours"))?,
+            ),
+            Kind::Flag => Value::Bool(match text.as_str() {
+                "true" => true,
+                "false" => false,
+                _ => bail!("{name} must be true or false"),
+            }),
+        };
+        let mut target = &mut *config;
+        for key in &path[..path.len() - 1] {
+            let object = target
+                .as_object_mut()
+                .context("Configuration JSON must be an object")?;
+            target = object
+                .entry(*key)
+                .or_insert_with(|| Value::Object(Map::new()));
+        }
+        target
+            .as_object_mut()
+            .with_context(|| format!("Configuration field for {name} must be inside an object"))?
+            .insert(path[path.len() - 1].to_owned(), value);
+    }
+    Ok(())
+}
+
 impl Config {
-    pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {
-        let contents = std::fs::read(path).context("Cannot read configuration file")?;
-        // Avoid including deserialization values in errors: the file contains secrets.
-        let config: Self = serde_json::from_slice(&contents).map_err(|error| {
-            anyhow::anyhow!("Invalid configuration JSON at line {}", error.line())
+    /// Loads JSON settings, then applies `TASKOUTPOST_*` environment overrides.
+    /// A missing file is allowed only when `required` is false.
+    pub fn load(path: &Path, required: bool) -> anyhow::Result<Self> {
+        Self::load_with(path, required, |name| std::env::var_os(name))
+    }
+
+    pub fn load_with(
+        path: &Path,
+        required: bool,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> anyhow::Result<Self> {
+        let mut value = match std::fs::read(path) {
+            Ok(contents) => {
+                // Avoid including values in errors: the file contains secrets.
+                let value: Value = serde_json::from_slice(&contents).map_err(|error| {
+                    anyhow::anyhow!("Invalid configuration JSON at line {}", error.line())
+                })?;
+                if !value.is_object() {
+                    bail!("Configuration JSON must be an object");
+                }
+                value
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !required => {
+                Value::Object(Map::new())
+            }
+            Err(error) => return Err(error).context("Cannot read configuration file"),
+        };
+        apply_environment(&mut value, &env)?;
+        let config: Self = serde_json::from_value(value).map_err(|error| {
+            let message = error.to_string();
+            // Field-name errors are safe to show; type errors can echo secret values.
+            if message.starts_with("missing field") || message.starts_with("unknown field") {
+                anyhow::anyhow!("Invalid configuration: {message}")
+            } else {
+                anyhow::anyhow!("Invalid configuration: a field has the wrong type or format")
+            }
         })?;
         config.validate()?;
         Ok(config)

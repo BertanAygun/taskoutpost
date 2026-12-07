@@ -77,6 +77,27 @@ tags, after checks pass. Use the `main` tag for development or a version tag for
 release. To use a published image instead of a source build, set the Compose
 `image` accordingly and run `docker compose up -d --no-build`.
 
+### Sample Compose file for the published image
+
+[`deploy/compose.example.yaml`](../deploy/compose.example.yaml) runs the published
+image without a source checkout. It sets configuration through environment
+variables and reads both secrets from Compose secret files, so no `/config` mount
+is needed:
+
+```sh
+mkdir -p taskoutpost/secrets && cd taskoutpost
+# Save deploy/compose.example.yaml here as compose.yaml and edit its values.
+openssl rand -hex 32 > secrets/bootstrap_secret
+printf '%s' 'your-oidc-client-secret' > secrets/oidc_client_secret
+sudo chown 10001:10001 secrets/* && sudo chmod 400 secrets/*
+docker compose up -d
+```
+
+Compose mounts secret files with their host ownership and permissions, so the
+`chown` lets the app user (UID 10001) read them. To use a `config.json` instead, mount it at `/config`
+read-only as in the repository's `compose.yaml`; environment variables still
+override it.
+
 ## Standalone executable
 
 Extract the matching CI/release archive. Copy `config.local.example.json` to
@@ -101,22 +122,36 @@ or migration/storage errors.
 
 ## Configuration fields
 
-| Field | Meaning |
-| --- | --- |
-| `bind` | IP address and port for the HTTP listener. |
-| `public_url` | External origin with no path, query, credentials, or fragment. |
-| `database_directory` | Writable directory containing `taskoutpost.db` and its sidecar files. |
-| `bootstrap_secret` | At least 32 bytes; generate a random value before first startup. Keep the field after bootstrap. |
-| `session_hours` | Optional lifetime, 1-720 hours; defaults to 168. |
-| `allow_insecure_loopback` | Defaults to false. Permits HTTP URLs only on loopback for local development/tests. |
-| `oidc.issuer` | Trusted issuer origin, or issuer URL with a path when required by the provider. |
-| `oidc.client_id` | Confidential client ID. |
-| `oidc.client_secret` | Confidential client secret; only used server-side. |
-| `oidc.display_name` | Sign-in button label; defaults to `OpenID Connect`. |
+Every field can be set in `config.json`, through its environment variable, or
+both; an environment variable overrides the file. If the default
+`/config/config.json` does not exist, the app starts from environment variables
+alone. A file named by `--config` or `TASKOUTPOST_CONFIG` must exist.
 
-Unknown fields are rejected, including misspellings. Do not use loopback HTTP
-development mode for an internet-facing deployment. Production uses HTTPS and
-Secure, HttpOnly, SameSite=Lax session cookies.
+| Field | Environment variable | Meaning |
+| --- | --- | --- |
+| `bind` | `TASKOUTPOST_BIND` | IP address and port for the HTTP listener. |
+| `public_url` | `TASKOUTPOST_PUBLIC_URL` | External origin with no path, query, credentials, or fragment. |
+| `database_directory` | `TASKOUTPOST_DATABASE_DIRECTORY` | Writable directory containing `taskoutpost.db` and its sidecar files. |
+| `bootstrap_secret` | `TASKOUTPOST_BOOTSTRAP_SECRET` or `TASKOUTPOST_BOOTSTRAP_SECRET_FILE` | At least 32 bytes; generate a random value before first startup. Keep it after bootstrap. |
+| `session_hours` | `TASKOUTPOST_SESSION_HOURS` | Optional lifetime, 1-720 hours; defaults to 168. |
+| `allow_insecure_loopback` | `TASKOUTPOST_ALLOW_INSECURE_LOOPBACK` | `true` or `false`; defaults to false. Permits HTTP URLs only on loopback for local development/tests. |
+| `oidc.issuer` | `TASKOUTPOST_OIDC_ISSUER` | Trusted issuer origin, or issuer URL with a path when required by the provider. |
+| `oidc.client_id` | `TASKOUTPOST_OIDC_CLIENT_ID` | Confidential client ID. |
+| `oidc.client_secret` | `TASKOUTPOST_OIDC_CLIENT_SECRET` or `TASKOUTPOST_OIDC_CLIENT_SECRET_FILE` | Confidential client secret; only used server-side. |
+| `oidc.display_name` | `TASKOUTPOST_OIDC_DISPLAY_NAME` | Sign-in button label; defaults to `OpenID Connect`. |
+
+The `_FILE` variants read the secret from a file, such as a Docker secret under
+`/run/secrets`, and ignore trailing line breaks. Setting both a variable and its
+`_FILE` variant, or setting a variable to an empty value, stops startup. Values
+in environment variables are visible to anyone who can inspect the container, so
+prefer the config file or `_FILE` variants for the two secrets. Startup logs the
+names of the variables that were applied, never their values.
+
+Unknown file fields are rejected, including misspellings. Other `TASKOUTPOST_*`
+variables are not configuration and are ignored, so check variable names when a
+setting seems not to apply. Do not use loopback HTTP development mode for an
+internet-facing deployment. Production uses HTTPS and Secure, HttpOnly,
+SameSite=Lax session cookies.
 
 ## First admin and user management
 

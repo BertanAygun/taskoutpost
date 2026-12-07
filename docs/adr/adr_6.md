@@ -4,6 +4,8 @@ Status: Accepted
 
 Native APK/WinUI distributions are subsequently added by [ADR 9](adr_9.md).
 The original server/container delivery and two-mount decisions remain in force.
+[ADR 14](adr_14.md) adds environment variable overrides and makes the default
+config file, and therefore the `/config` mount, optional.
 Date: 2026-12-05
 
 ## Context

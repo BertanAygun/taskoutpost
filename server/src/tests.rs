@@ -1475,6 +1475,128 @@ async fn config_rejects_unsafe_urls_unknown_fields_and_invalid_limits() {
     value["secret_mistake"] = json!("sensitive-value");
     let path = app._directory.path().join("bad-config.json");
     std::fs::write(&path, value.to_string()).expect("config file");
-    let error = Config::load(&path).err().expect("rejected").to_string();
+    let error = Config::load_with(&path, true, |_| None)
+        .err()
+        .expect("rejected")
+        .to_string();
     assert!(!error.contains("sensitive-value"));
+}
+
+#[tokio::test]
+async fn environment_overrides_config_file_and_can_replace_it() {
+    let app = TestApp::new().await;
+    let directory = app._directory.path();
+    let file = directory.join("config.json");
+    std::fs::write(
+        &file,
+        serde_json::to_string(&*app.state.config).expect("JSON"),
+    )
+    .expect("config file");
+    let secret = directory.join("client-secret");
+    std::fs::write(&secret, "secret-from-file\r\n").expect("secret file");
+    let variables = |pairs: Vec<(&'static str, String)>| {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.into())
+        }
+    };
+
+    let config = Config::load_with(
+        &file,
+        true,
+        variables(vec![
+            (
+                "TASKOUTPOST_PUBLIC_URL",
+                "https://other.example.test".into(),
+            ),
+            ("TASKOUTPOST_SESSION_HOURS", "24".into()),
+            ("TASKOUTPOST_OIDC_CLIENT_ID", "client-from-env".into()),
+            (
+                "TASKOUTPOST_OIDC_CLIENT_SECRET_FILE",
+                secret.display().to_string(),
+            ),
+        ]),
+    )
+    .expect("overridden config");
+    assert_eq!(config.public_url.as_str(), "https://other.example.test/");
+    assert_eq!(config.session_hours, 24);
+    assert_eq!(config.oidc.client_id, "client-from-env");
+    assert_eq!(config.oidc.client_secret, "secret-from-file");
+    assert_eq!(config.oidc.issuer, app.state.config.oidc.issuer);
+    assert_eq!(config.bind, app.state.config.bind);
+
+    let complete = vec![
+        ("TASKOUTPOST_BIND", "0.0.0.0:3000".to_owned()),
+        (
+            "TASKOUTPOST_PUBLIC_URL",
+            "https://tasks.example.test".into(),
+        ),
+        ("TASKOUTPOST_DATABASE_DIRECTORY", "/data".into()),
+        ("TASKOUTPOST_BOOTSTRAP_SECRET", "b".repeat(32)),
+        ("TASKOUTPOST_OIDC_ISSUER", "https://id.example.test".into()),
+        ("TASKOUTPOST_OIDC_CLIENT_ID", "client".into()),
+        ("TASKOUTPOST_OIDC_CLIENT_SECRET", "secret".into()),
+    ];
+    let missing = directory.join("missing.json");
+    let config =
+        Config::load_with(&missing, false, variables(complete.clone())).expect("environment only");
+    assert_eq!(config.database_directory, std::path::PathBuf::from("/data"));
+    assert_eq!(config.oidc.display_name, "OpenID Connect");
+    assert!(Config::load_with(&missing, true, variables(complete.clone())).is_err());
+    let partial = Config::load_with(&missing, false, variables(complete[1..].to_vec()))
+        .err()
+        .expect("bind missing")
+        .to_string();
+    assert!(partial.contains("missing field `bind`"), "{partial}");
+
+    for (pairs, expected) in [
+        (
+            vec![("TASKOUTPOST_SESSION_HOURS", "sensitive-value".to_owned())],
+            "TASKOUTPOST_SESSION_HOURS must be a whole number",
+        ),
+        (
+            vec![("TASKOUTPOST_ALLOW_INSECURE_LOOPBACK", "yes".into())],
+            "must be true or false",
+        ),
+        (
+            vec![("TASKOUTPOST_BIND", "sensitive-value".into())],
+            "TASKOUTPOST_BIND must be an IP address and port",
+        ),
+        (
+            vec![("TASKOUTPOST_OIDC_CLIENT_ID", " ".into())],
+            "TASKOUTPOST_OIDC_CLIENT_ID is set but empty",
+        ),
+        (
+            vec![
+                ("TASKOUTPOST_OIDC_CLIENT_SECRET", "sensitive-value".into()),
+                (
+                    "TASKOUTPOST_OIDC_CLIENT_SECRET_FILE",
+                    secret.display().to_string(),
+                ),
+            ],
+            "Set only one of",
+        ),
+        (
+            vec![(
+                "TASKOUTPOST_BOOTSTRAP_SECRET_FILE",
+                directory.join("absent").display().to_string(),
+            )],
+            "Cannot read the file named by TASKOUTPOST_BOOTSTRAP_SECRET_FILE",
+        ),
+    ] {
+        let error = format!(
+            "{:#}",
+            Config::load_with(&file, true, variables(pairs))
+                .err()
+                .expect("rejected")
+        );
+        assert!(error.contains(expected), "{error}");
+        assert!(!error.contains("sensitive-value"), "{error}");
+    }
+    assert_eq!(
+        crate::config::environment_overrides(variables(complete[..2].to_vec())),
+        ["TASKOUTPOST_BIND", "TASKOUTPOST_PUBLIC_URL"]
+    );
 }

@@ -10,8 +10,11 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
     let mut args = std::env::args().skip(1);
-    let path = match args.next().as_deref() {
-        Some("--config") => PathBuf::from(args.next().context("--config requires a file path")?),
+    let (path, required) = match args.next().as_deref() {
+        Some("--config") => (
+            PathBuf::from(args.next().context("--config requires a file path")?),
+            true,
+        ),
         Some("--version") => {
             // Packaging requires the exact version string, so test builds cannot ship.
             let suffix = if cfg!(feature = "test-clock") {
@@ -24,19 +27,27 @@ async fn main() -> anyhow::Result<()> {
         }
         Some("--help") => {
             println!(
-                "taskoutpost [--config FILE]\nConfig defaults to TASKOUTPOST_CONFIG or /config/config.json."
+                "taskoutpost [--config FILE]\nConfig defaults to TASKOUTPOST_CONFIG or /config/config.json.\nTASKOUTPOST_* variables override file settings; see docs/deployment.md."
             );
             return Ok(());
         }
         Some(_) => bail!("Unknown argument; use --help"),
-        None => std::env::var_os("TASKOUTPOST_CONFIG")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/config/config.json")),
+        None => match std::env::var_os("TASKOUTPOST_CONFIG") {
+            Some(path) => (PathBuf::from(path), true),
+            None => (PathBuf::from("/config/config.json"), false),
+        },
     };
     if args.next().is_some() {
         bail!("Unexpected additional arguments");
     }
-    let config = Config::load(&path)?;
+    if !required && !path.exists() {
+        tracing::info!("No configuration file at the default path; using environment variables");
+    }
+    let config = Config::load(&path, required)?;
+    let overrides = taskoutpost::config::environment_overrides(|name| std::env::var_os(name));
+    if !overrides.is_empty() {
+        tracing::info!(variables = ?overrides, "Configuration overridden by environment");
+    }
     let bind = config.bind;
     let app = taskoutpost::application(config).await?;
     let listener = tokio::net::TcpListener::bind(bind).await?;

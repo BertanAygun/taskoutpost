@@ -18,3 +18,4 @@ Accepted records describe agreed designs, not implementation status. See the
 | [ADR 11](adr_11.md) | Proposed | Same-process HTTP MCP endpoint with separate per-user, one-time-displayed, scoped integration keys managed in Profile. |
 | [ADR 12](adr_12.md) | Accepted | Thinker → developer → reviewer custom agents with ADR-first handoffs, a shared code-patterns rulebook, and a bounded review loop. |
 | [ADR 13](adr_13.md) | Accepted | First recurrence slice: timezone, migration, parser/preview, both modes, Today/Overdue/Upcoming/History/Undated, fixed catch-up, all clients; edits/archive/cursors/worker/MCP deferred. |
+| [ADR 14](adr_14.md) | Accepted | Listed `TASKOUTPOST_*` environment variables (with `_FILE` secrets) override `config.json`; the default config file is optional. |

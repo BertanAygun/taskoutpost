@@ -53,13 +53,17 @@ try {
       database_directory: "/data",
       bootstrap_secret: bootstrapSecret,
       allow_insecure_loopback: true,
-      oidc: {
-        issuer: provider.issuer,
-        client_id: clientId,
-        client_secret: clientSecret,
-      },
+      // The issuer and client secret come from environment variables below.
+      oidc: { client_id: clientId },
     }),
     { mode: 0o644 },
+  );
+  await writeFile(
+    path.join(configuration, "client-secret"),
+    `${clientSecret}\n`,
+    {
+      mode: 0o644,
+    },
   );
   docker(
     "run",
@@ -68,6 +72,10 @@ try {
     name,
     "--network",
     "host",
+    "--env",
+    `TASKOUTPOST_OIDC_ISSUER=${provider.issuer}`,
+    "--env",
+    "TASKOUTPOST_OIDC_CLIENT_SECRET_FILE=/config/client-secret",
     "--mount",
     `type=bind,source=${configuration},target=/config,readonly`,
     "--mount",

@@ -177,7 +177,10 @@ npm run dev
 
 Open `http://127.0.0.1:5173`. The server must be able to reach the configured
 OIDC provider. For Docker instead, use the production config example and
-`docker compose up --build -d`.
+`docker compose up --build -d`, or run the published image with
+[`deploy/compose.example.yaml`](deploy/compose.example.yaml). Every config
+setting can also come from a `TASKOUTPOST_*` environment variable; see
+[deployment](docs/deployment.md#configuration-fields).
 
 Keep changes small, document externally visible behavior, and add focused tests
 for scheduling, history, and user isolation. Follow the

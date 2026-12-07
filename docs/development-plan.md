@@ -24,9 +24,11 @@ ADRs 5-9 narrow and clarify the initial delivery:
   ADR 13 since replaced this model with dated occurrences (see below).
 - Validated JSON settings, separate config/data mounts, a bundled Rust/web
   executable, Docker/Compose files, and CI packaging for Linux and Windows.
+  ADR 14 adds `TASKOUTPOST_*` environment variable overrides with `_FILE`
+  secrets, optional default config files, and a published-image Compose sample.
 - Rust unit/API tests and Playwright journeys against a real signed-token
-  protocol fixture. The CI Docker smoke test verifies two mounts and restart
-  persistence; Docker is required to run it.
+  protocol fixture. The CI Docker smoke test verifies two mounts, environment and
+  `_FILE` overrides, and restart persistence; Docker is required to run it.
 - Android/WinUI clients implement the same initial tasks, profile, and admin
   workflows. ADR 8 adds explicit browser approval and separate native sessions.
   Compose and FlaUI journeys use the real API and isolated test identities.
@@ -119,6 +121,8 @@ android\
 windows\
 docs\
   development-plan.md
+deploy\
+  compose.example.yaml
 Dockerfile
 compose.yaml
 ```
