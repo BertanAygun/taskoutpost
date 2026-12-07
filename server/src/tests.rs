@@ -21,6 +21,26 @@ use crate::{
 const VALID_DEFINITION: &str =
     r#"{"title":"Task","due_date":"2027-03-10","timezone":"UTC","recurrence":null}"#;
 
+/// One global subscriber for the test binary, installed before any request runs.
+/// Thread-scoped subscribers race with callsite registration in parallel tests.
+fn test_logs() -> &'static Arc<crate::logs::LogBuffer> {
+    use tracing_subscriber::{filter::Targets, fmt, prelude::*};
+
+    static LOGS: std::sync::OnceLock<Arc<crate::logs::LogBuffer>> = std::sync::OnceLock::new();
+    LOGS.get_or_init(|| {
+        let logs = crate::logs::LogBuffer::new();
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::registry().with(
+                fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(logs.writer())
+                    .with_filter(Targets::new().with_target("taskoutpost", tracing::Level::DEBUG)),
+            ),
+        );
+        logs
+    })
+}
+
 struct TestApp {
     state: AppState,
     clock: Arc<ManualClock>,
@@ -63,6 +83,7 @@ impl TestApp {
     }
 
     async fn open(directory: tempfile::TempDir) -> Self {
+        test_logs();
         let config: Config = serde_json::from_value(json!({
             "bind": "127.0.0.1:0",
             "public_url": "https://tasks.example.test",
@@ -1818,18 +1839,8 @@ async fn log_follow_streams_new_lines_until_the_buffer_closes() {
 
 #[tokio::test]
 async fn rejections_and_requests_are_logged_without_secrets_or_queries() {
-    use tracing_subscriber::{fmt, prelude::*};
-
     let app = TestApp::new().await;
-    let logs = crate::logs::LogBuffer::new();
-    let _guard = tracing::subscriber::set_default(
-        tracing_subscriber::registry().with(
-            fmt::layer()
-                .with_ansi(false)
-                .with_writer(logs.writer())
-                .with_filter(tracing_subscriber::filter::LevelFilter::DEBUG),
-        ),
-    );
+    let logs = test_logs();
     let response = app
         .raw(
             Request::builder()
