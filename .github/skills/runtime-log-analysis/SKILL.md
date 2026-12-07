@@ -53,8 +53,14 @@ curl -fsS -H "Authorization: Bearer $TASKOUTPOST_LOG_TOKEN" "$BASE/log"
   Proxies may close idle streams.
 - The buffer holds at most 10,000 lines (4 MiB), at most debug level, and is
   cleared on restart. Older output is only in `docker logs`.
-- If curl reports a revoked or unverifiable certificate on Windows, retry with
-  `--ssl-no-revoke` only after confirming with the operator.
+- Never send the secret over a connection whose certificate fails validation
+  (revoked, expired, wrong host, or untrusted). Do not use `--insecure`, `-k`,
+  `--ssl-no-revoke`, or similar bypasses. First probe without credentials, for
+  example `curl.exe -sS -o NUL <base>/api/v1/status`; if TLS fails, stop and
+  ask the operator to renew or replace the certificate. Until it is fixed, the
+  operator can run `docker logs <container>` on the host, or call `/log` from
+  the host over loopback (`http://127.0.0.1:<published port>/log`), which does
+  not cross the network.
 
 Responses:
 
